@@ -1,17 +1,17 @@
 # Privacy Policy for Job Seek Assistant
 
-**Last Updated**: November 2026
+**Last Updated**: December 2026
 
 ## 1. Overview
-**Job Seek Assistant** is a client-side open-source browser extension (Manifest V3) designed to help job seekers analyze job postings, evaluate qualification matches against candidate CVs, and generate personalized job application emails. 
+**Job Seek Assistant** is a client-side open-source browser extension (Manifest V3) designed to help job seekers analyze job postings, evaluate qualification matches against candidate CVs, generate personalized job application emails, and track applied jobs with the Job Seek Assistant Web Dashboard. 
 
 Your privacy is of utmost importance. This policy outlines how information is handled within the extension.
 
 ---
 
 ## 2. Local Storage & Data Privacy
-- **Local Storage First**: All candidate CV data, parsed skills, extracted job vacancies, match analysis histories, user settings, and email drafts are stored exclusively on your device using Chrome's local storage API (`chrome.storage.local`).
-- **No Third-Party Database or Tracking**: We do not maintain external servers, databases, or analytics services to track, harvest, store, or sell your personal data.
+- **Local Storage First**: All candidate CV data, parsed skills, extracted job vacancies, match analysis histories, user settings, email drafts, local application index cache (`job_seek_applied_index_cache`), offline sync queue (`job_seek_applied_sync_queue`), and sync status metadata (`job_seek_applied_last_sync`) are stored locally on your device using Chrome's local storage API (`chrome.storage.local`).
+- **Zero-External-Database / No Tracking**: We do not maintain external servers, third-party databases, or analytics services to track, harvest, store, or sell your personal data. When you enable Google Workspace sync, your application history is stored exclusively in your own private Google Drive hidden application data folder (`appDataFolder`).
 
 ---
 
@@ -21,7 +21,8 @@ The extension communicates directly with official Google APIs using the credenti
    - Transmits job descriptions and candidate CV text solely for matching analysis and email draft generation.
    - Operates in adherence to Google AI Studio Terms of Service and data privacy guidelines.
 2. **Google Drive API v3**:
-   - Accesses only the CV documents (PDF or Google Docs) explicitly selected by the user to extract text for analysis and prepare resume attachments.
+   - **`drive.readonly`**: Accesses only the CV documents (PDF or Google Docs) explicitly selected by the user to extract text for analysis and prepare resume attachments.
+   - **`drive.appdata`**: Reads and writes application tracking history files (`jsa-summary-index.v1.json` and `jsa-applications-YYYY.v1.json`)—including job snapshots, optional AI match analysis results (when you run analysis before marking Applied), and email dispatch metadata—exclusively within the hidden `appDataFolder` of your personal Google Drive so it can synchronize seamlessly with the Web Dashboard without any external database.
 3. **Google Gmail API v1**:
    - Accesses draft creation (`users.me.drafts.create`) and direct sending (`users.me.messages.send`) endpoints only upon user action (clicking "Simpan ke Draft" or "Kirim Email Langsung").
 
@@ -43,8 +44,8 @@ Job Seek Assistant strictly adheres to Manifest V3 security standards. The exten
 ---
 
 ## 6. User Choices & Data Control
-- You can clear all cached data at any time through the **Pengaturan** (Settings) tab in the side panel or by uninstalling the extension.
-- Google OAuth access can be disconnected or revoked at any time directly in the extension or via your Google Account Permissions page.
+- You can clear all local cached data at any time through the **Pengaturan** (Settings) tab in the side panel or by uninstalling the extension.
+- Google OAuth access (including `drive.appdata` sync) can be disconnected or revoked at any time directly in the extension or via your Google Account Permissions page, and hidden application data can be deleted anytime via Google Drive Settings → Manage Apps.
 
 ---
 

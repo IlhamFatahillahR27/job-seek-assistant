@@ -45,6 +45,7 @@ export default defineManifest({
     client_id: googleClientId,
     scopes: [
       'https://www.googleapis.com/auth/drive.readonly',
+      'https://www.googleapis.com/auth/drive.appdata',
       'https://www.googleapis.com/auth/userinfo.email',
       'https://www.googleapis.com/auth/userinfo.profile',
       'https://www.googleapis.com/auth/gmail.compose',

@@ -172,6 +172,17 @@ export class GoogleAuthService {
   }
 
   /**
+   * Check whether the user configured a custom OAuth Client ID that differs from the app's official default Client ID.
+   */
+  static isUsingCustomClientId(settings?: Partial<AppSettings> | null): boolean {
+    const customId = settings?.googleClientId?.trim()
+    if (!customId) return false
+    const defaultId = this.getDefaultClientId()
+    if (!defaultId) return true
+    return customId !== defaultId
+  }
+
+  /**
    * Interactive Login Flow
    */
   static async login(customClientId?: string): Promise<AuthResult> {
@@ -288,7 +299,7 @@ export class GoogleAuthService {
 
     const redirectUrl = this.getRedirectUrl()
     const scopes = encodeURIComponent(
-      'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.send'
+      'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.send'
     )
     const stateToken = Math.random().toString(36).substring(2) + Date.now().toString(36)
     const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(

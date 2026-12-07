@@ -1,18 +1,33 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Sparkles, Sun, Moon, Key, FileCheck, FileX, Cloud, CloudOff } from 'lucide-vue-next'
+import { Sparkles, Sun, Moon, Key, FileCheck, FileX, Cloud, CloudOff, LayoutDashboard } from 'lucide-vue-next'
 import { useAppSettings, useCVProfile, useTheme, useSession } from '@/composables/useStorageState'
+import { useApplicationTracker } from '@/composables/useApplicationTracker'
 import pkg from '../../../package.json' with { type: 'json' }
 
 const { settings } = useAppSettings()
 const { cvProfile } = useCVProfile()
 const { toggleTheme } = useTheme()
 const { isDemo } = useSession()
+const { pendingSyncCount, needsReconsent, isSyncing, openDashboard } = useApplicationTracker()
 
 const hasApiKey = computed(() => !!settings.value.geminiApiKey?.trim())
 const hasCV = computed(() => !!cvProfile.value?.rawText?.trim())
 const isGoogleConnected = computed(() => settings.value.googleAuthStatus === 'connected' && !isDemo.value)
 const isDark = computed(() => settings.value.theme === 'dark')
+
+const dashboardTooltip = computed(() => {
+  if (needsReconsent.value) {
+    return 'Buka Dashboard Riwayat Lamaran (Perlu izin sinkronisasi ulang)'
+  }
+  if (pendingSyncCount.value > 0) {
+    return `Buka Dashboard Riwayat Lamaran (${pendingSyncCount.value} menunggu sinkronisasi)`
+  }
+  if (isSyncing.value) {
+    return 'Buka Dashboard Riwayat Lamaran (Sedang menyinkronkan...)'
+  }
+  return 'Buka Dashboard Riwayat Lamaran'
+})
 </script>
 
 <template>
@@ -32,8 +47,26 @@ const isDark = computed(() => settings.value.theme === 'dark')
       </div>
     </div>
 
-    <!-- Right Controls: Status Indicators & Theme Switcher -->
+    <!-- Right Controls: Dashboard Shortcut, Status Indicators & Theme Switcher -->
     <div class="flex items-center space-x-1.5">
+      <!-- Web Dashboard Shortcut Button with Pending Sync Indicator -->
+      <button
+        type="button"
+        @click="openDashboard"
+        data-testid="open-dashboard-btn"
+        class="relative flex items-center justify-center rounded-lg p-1.5 text-indigo-600 hover:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:text-indigo-400 dark:hover:bg-indigo-950/50 transition-colors"
+        :title="dashboardTooltip"
+        aria-label="Buka Dashboard Riwayat Lamaran"
+      >
+        <LayoutDashboard class="h-4 w-4" :class="{ 'animate-pulse': isSyncing }" />
+        <span
+          v-if="pendingSyncCount > 0 || needsReconsent"
+          data-testid="pending-sync-dot"
+          class="absolute right-0.5 top-0.5 flex h-2 w-2 rounded-full ring-2 ring-white dark:ring-gray-900"
+          :class="needsReconsent ? 'bg-rose-500' : 'bg-amber-500'"
+        />
+      </button>
+
       <!-- Google Workspace Status Badge -->
       <div
         class="flex items-center space-x-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import {
   Mail,
   Send,
@@ -14,10 +14,16 @@ import {
   ChevronRight,
   Briefcase,
   Link,
+  BookmarkCheck,
+  Info,
+  RotateCcw,
 } from 'lucide-vue-next'
 import { useEmailGenerator } from '@/composables/useEmailGenerator'
-import { useNavigation, useCVProfile, useCurrentJob } from '@/composables/useStorageState'
+import { useNavigation, useCVProfile, useCurrentJob, useSession } from '@/composables/useStorageState'
+import { useJobAnalysis } from '@/composables/useJobAnalysis'
+import { useApplicationTracker } from '@/composables/useApplicationTracker'
 import type { EmailTone, EmailLanguage } from '@/types/email'
+import type { ApplicationMethod } from '@/types/application'
 
 const {
   templates,
@@ -48,8 +54,63 @@ const {
 const { setActiveTab } = useNavigation()
 const { cvProfile } = useCVProfile()
 const { currentJob } = useCurrentJob()
+const { isDemo } = useSession()
+const { currentAnalysis } = useJobAnalysis()
+const {
+  isMarkingApplied,
+  getExistingApplication,
+  markAsApplied,
+  openDashboard,
+  formatStatusLabel,
+  formatAppliedDate,
+} = useApplicationTracker()
 
 const showConfirmModal = ref(false)
+const autoLogApplied = ref(true)
+const showReapplyConfirm = ref(false)
+const emailAppliedFeedback = ref<{
+  type: 'synced' | 'queued' | 'demo' | 'error'
+  message: string
+} | null>(null)
+
+const activeJobForTracking = computed(() => {
+  if (currentJob.value && (currentJob.value.title?.trim() || currentJob.value.company?.trim())) {
+    return currentJob.value
+  }
+  if (subject.value.trim() || recipientEmail.value.trim()) {
+    const emailDomain = recipientEmail.value.includes('@')
+      ? recipientEmail.value.split('@')[1]?.split('.')[0] || 'Perusahaan'
+      : 'Perusahaan'
+    return {
+      id: `email_manual_${recipientEmail.value.trim() || 'job'}`,
+      title: subject.value.trim() || 'Lamaran Email',
+      company: emailDomain,
+      url: '',
+      platform: 'custom' as const,
+      description: '',
+      recruiterEmail: recipientEmail.value.trim() || undefined,
+    }
+  }
+  return null
+})
+
+const existingApplication = computed(() => getExistingApplication(activeJobForTracking.value))
+
+const matchingAnalysis = computed(() => {
+  const job = currentJob.value
+  const analysis = currentAnalysis.value
+  if (!job || !analysis || analysis.jobId !== job.id) return null
+  if (!isDemo.value && analysis.isDemo) return null
+  return analysis
+})
+
+watch(
+  () => currentJob.value?.id,
+  () => {
+    emailAppliedFeedback.value = null
+    showReapplyConfirm.value = false
+  }
+)
 
 const tones: { key: EmailTone; label: string; desc: string }[] = [
   { key: 'formal', label: 'Formal', desc: 'Baku & Korporat' },
@@ -109,10 +170,97 @@ const handleOpenConfirmModal = () => {
   showConfirmModal.value = true
 }
 
+const handleMarkEmailApplied = async (
+  method: ApplicationMethod,
+  options: {
+    action?: 'direct' | 'draft'
+    messageId?: string
+    draftId?: string
+    dispatchedAt?: string
+    allowDuplicate?: boolean
+  } = {}
+) => {
+  const targetJob = activeJobForTracking.value
+  if (!targetJob || isMarkingApplied.value) return
+  if (existingApplication.value && !options.allowDuplicate) return
+
+  showReapplyConfirm.value = false
+  emailAppliedFeedback.value = null
+
+  try {
+    const attachmentName =
+      includeAttachment.value && cvProfile.value?.fileId
+        ? cvProfile.value.fileName || 'Resume.pdf'
+        : undefined
+
+    const hasEmailMeta = Boolean(recipientEmail.value.trim() && subject.value.trim())
+    const result = await markAsApplied({
+      job: targetJob,
+      method,
+      analysis: matchingAnalysis.value,
+      cvFileName: cvProfile.value?.fileName,
+      emailDispatch: hasEmailMeta
+        ? {
+            recipientEmail: recipientEmail.value.trim(),
+            subject: subject.value.trim(),
+            action: options.action || (method === 'gmail_extension_draft' ? 'draft' : 'direct'),
+            ...(options.messageId ? { messageId: options.messageId } : {}),
+            ...(options.draftId ? { draftId: options.draftId } : {}),
+            ...(attachmentName ? { attachmentName } : {}),
+            dispatchedAt: options.dispatchedAt || new Date().toISOString(),
+          }
+        : undefined,
+    })
+
+    if (result.isDemo) {
+      emailAppliedFeedback.value = {
+        type: 'demo',
+        message:
+          'Tersimpan lokal (Mode Demo). Login dengan akun Google untuk sinkronisasi ke Web Dashboard.',
+      }
+    } else if (result.synced) {
+      emailAppliedFeedback.value = {
+        type: 'synced',
+        message: 'Tercatat sebagai Applied & tersinkronisasi ke Dashboard!',
+      }
+    } else if (result.needsReconsent) {
+      emailAppliedFeedback.value = {
+        type: 'queued',
+        message:
+          'Tercatat lokal. Klik "Hubungkan Ulang" pada banner di atas untuk menyinkronkan ke Dashboard.',
+      }
+    } else {
+      emailAppliedFeedback.value = {
+        type: 'queued',
+        message: 'Tercatat lokal (menunggu koneksi internet untuk sinkronisasi ke Dashboard).',
+      }
+    }
+  } catch (err: any) {
+    emailAppliedFeedback.value = {
+      type: 'error',
+      message: err?.message || 'Gagal mencatat riwayat Applied.',
+    }
+  }
+}
+
 const handleConfirmSend = async () => {
   try {
-    await sendDirectly()
+    const result = await sendDirectly()
     showConfirmModal.value = false
+
+    // Mechanism A: Auto-log Applied when Gmail direct send succeeds & checkbox is checked
+    if (result?.success && autoLogApplied.value) {
+      try {
+        await handleMarkEmailApplied('gmail_extension_direct', {
+          action: 'direct',
+          messageId: result.messageId,
+          dispatchedAt: result.dispatchedAt,
+          allowDuplicate: true,
+        })
+      } catch {
+        // Non-fatal: email is already sent; local queue / error feedback handles sync failure
+      }
+    }
   } catch {
     // Error is handled in composable state
   }
@@ -187,6 +335,29 @@ const openGmailDrafts = () => {
       >
         <RefreshCw :class="['h-3 w-3', isGenerating && 'animate-spin']" />
         <span>{{ templates.length > 0 ? 'Regenerate' : 'Generate AI' }}</span>
+      </button>
+    </div>
+
+    <!-- Duplicate Application Info Badge (FR-EXT-03) -->
+    <div
+      v-if="existingApplication"
+      data-testid="email-duplicate-badge"
+      class="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/90 px-3 py-2 text-[11px] text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200"
+    >
+      <div class="flex items-center space-x-1.5 min-w-0">
+        <Info class="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        <span class="truncate">
+          Sudah tercatat Applied pada <strong>{{ formatAppliedDate(existingApplication.appliedDateLocal) }}</strong>
+          ({{ formatStatusLabel(existingApplication.status) }})
+        </span>
+      </div>
+      <button
+        type="button"
+        @click="openDashboard"
+        class="inline-flex items-center space-x-0.5 text-[10px] font-semibold text-emerald-700 hover:underline dark:text-emerald-300 shrink-0"
+      >
+        <span>Dashboard</span>
+        <ExternalLink class="h-2.5 w-2.5" />
       </button>
     </div>
 
@@ -273,7 +444,7 @@ const openGmailDrafts = () => {
           Pesan telah diteruskan ke recruiter via Gmail API. ID Pesan: {{ dispatchResult.messageId }}
         </span>
       </p>
-      <div v-if="dispatchResult.action === 'draft'" class="pt-0.5">
+      <div v-if="dispatchResult.action === 'draft'" class="flex flex-wrap items-center gap-2 pt-0.5">
         <button
           type="button"
           @click="openGmailDrafts"
@@ -282,7 +453,60 @@ const openGmailDrafts = () => {
           <span>Buka Folder Drafts di Gmail</span>
           <ExternalLink class="h-3 w-3" />
         </button>
+        <button
+          v-if="!existingApplication && activeJobForTracking"
+          type="button"
+          data-testid="draft-mark-applied-btn"
+          @click="handleMarkEmailApplied('gmail_extension_draft', { action: 'draft', draftId: dispatchResult.draftId, dispatchedAt: dispatchResult.dispatchedAt })"
+          :disabled="isMarkingApplied"
+          class="inline-flex items-center space-x-1 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-800 dark:bg-gray-900 dark:text-emerald-300 transition-colors"
+        >
+          <BookmarkCheck class="h-3 w-3" />
+          <span>Sudah kirim draft ini di Gmail? Tandai sebagai Applied</span>
+        </button>
       </div>
+
+      <!-- Auto-log / Applied Feedback inside Dispatch Success Banner -->
+      <div
+        v-if="emailAppliedFeedback"
+        class="flex items-center justify-between gap-2 border-t border-emerald-200/80 pt-2 text-[11px] dark:border-emerald-800/60"
+      >
+        <span>{{ emailAppliedFeedback.message }}</span>
+        <button
+          v-if="emailAppliedFeedback.type === 'synced'"
+          type="button"
+          @click="openDashboard"
+          class="inline-flex items-center space-x-1 font-semibold underline shrink-0"
+        >
+          <span>Lihat di Dashboard</span>
+          <ExternalLink class="h-3 w-3" />
+        </button>
+      </div>
+    </div>
+
+    <!-- Standalone Applied Feedback Banner (when marked manually without active dispatchResult) -->
+    <div
+      v-else-if="emailAppliedFeedback"
+      data-testid="email-applied-feedback"
+      class="flex items-center justify-between gap-2 rounded-lg border p-2.5 text-[11px]"
+      :class="
+        emailAppliedFeedback.type === 'error'
+          ? 'border-red-200 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300'
+          : emailAppliedFeedback.type === 'synced'
+            ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300'
+            : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300'
+      "
+    >
+      <span>{{ emailAppliedFeedback.message }}</span>
+      <button
+        v-if="emailAppliedFeedback.type === 'synced'"
+        type="button"
+        @click="openDashboard"
+        class="inline-flex items-center space-x-1 font-semibold underline shrink-0"
+      >
+        <span>Lihat di Dashboard</span>
+        <ExternalLink class="h-3 w-3" />
+      </button>
     </div>
 
     <!-- Dispatch Error Banner -->
@@ -476,6 +700,74 @@ const openGmailDrafts = () => {
       </button>
     </div>
 
+    <!-- Mechanism B: Manual "Tandai Applied" Action Row in Email Tab (FR-EXT-02) -->
+    <div
+      v-if="activeJobForTracking"
+      class="rounded-xl border border-gray-200 bg-white p-2.5 shadow-xs dark:border-gray-800 dark:bg-gray-800 space-y-1.5"
+    >
+      <div v-if="!existingApplication" class="flex items-center justify-between gap-2">
+        <span class="text-[11px] text-gray-600 dark:text-gray-300">
+          Sudah melamar atau mengirim email secara manual?
+        </span>
+        <button
+          type="button"
+          data-testid="email-manual-applied-btn"
+          @click="handleMarkEmailApplied(dispatchResult?.action === 'draft' ? 'gmail_extension_draft' : 'gmail_extension_direct', { draftId: dispatchResult?.draftId, messageId: dispatchResult?.messageId })"
+          :disabled="isMarkingApplied"
+          class="inline-flex items-center space-x-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50 transition-colors shrink-0"
+        >
+          <RefreshCw v-if="isMarkingApplied" class="h-3 w-3 animate-spin" />
+          <BookmarkCheck v-else class="h-3 w-3" />
+          <span>{{ isMarkingApplied ? 'Menyimpan...' : 'Tandai Applied' }}</span>
+        </button>
+      </div>
+
+      <div v-else class="flex items-center justify-between gap-2 text-[11px]">
+        <div class="flex items-center space-x-1.5 text-emerald-700 dark:text-emerald-400 font-medium min-w-0">
+          <CheckCircle2 class="h-3.5 w-3.5 shrink-0" />
+          <span class="truncate">
+            Sudah tercatat Applied ({{ formatAppliedDate(existingApplication.appliedDateLocal) }})
+          </span>
+        </div>
+
+        <div v-if="!showReapplyConfirm" class="flex items-center space-x-2 shrink-0">
+          <button
+            type="button"
+            @click="showReapplyConfirm = true"
+            class="inline-flex items-center space-x-0.5 text-[10px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+          >
+            <RotateCcw class="h-2.5 w-2.5" />
+            <span>Catat Ulang</span>
+          </button>
+          <button
+            type="button"
+            @click="openDashboard"
+            class="inline-flex items-center space-x-0.5 text-[10px] font-semibold text-emerald-700 hover:underline dark:text-emerald-300"
+          >
+            <span>Dashboard</span>
+            <ExternalLink class="h-2.5 w-2.5" />
+          </button>
+        </div>
+        <div v-else class="flex items-center space-x-1.5 shrink-0">
+          <button
+            type="button"
+            @click="showReapplyConfirm = false"
+            class="rounded border border-gray-300 px-1.5 py-0.5 text-[10px] text-gray-600 hover:bg-gray-100 dark:border-gray-700 dark:text-gray-300"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            @click="handleMarkEmailApplied('gmail_extension_direct', { allowDuplicate: true })"
+            :disabled="isMarkingApplied"
+            class="rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+          >
+            Ya, Catat
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- Confirmation Modal for Direct Send -->
     <div
       v-if="showConfirmModal"
@@ -507,6 +799,21 @@ const openGmailDrafts = () => {
             </span>
           </div>
         </div>
+
+        <!-- Mechanism A: Auto-Log Checkbox (Default Checked - FR-EXT-02) -->
+        <label
+          class="flex items-start space-x-2 rounded-lg border border-emerald-200/80 bg-emerald-50/60 p-2.5 text-[11px] text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200 cursor-pointer select-none"
+        >
+          <input
+            v-model="autoLogApplied"
+            data-testid="auto-log-applied-checkbox"
+            type="checkbox"
+            class="mt-0.5 h-3.5 w-3.5 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500 dark:border-emerald-700 dark:bg-gray-900"
+          />
+          <span class="leading-snug font-medium">
+            Catat otomatis ke Riwayat Lamaran (Applied) di Dashboard
+          </span>
+        </label>
 
         <div class="rounded-md border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300 flex items-start space-x-1.5">
           <AlertTriangle class="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />

@@ -262,6 +262,9 @@ const handleProceedToEmail = () => {
         <ArrowRight class="h-3.5 w-3.5" />
       </button>
 
+      <!-- Optional Applied Tracking Action Slot (v1.3.0) -->
+      <slot name="applied-action" />
+
       <!-- Secondary Controls: Re-analyze & Clear -->
       <div class="flex items-center space-x-2">
         <button

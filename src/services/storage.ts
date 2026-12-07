@@ -12,6 +12,11 @@ export const STORAGE_KEYS = {
   ANALYSIS_HISTORY: 'job_seek_analysis_history',
   EMAIL_DRAFTS: 'job_seek_email_drafts',
   THEME: 'job_seek_theme',
+  APPLIED_INDEX_CACHE: 'job_seek_applied_index_cache',
+  APPLIED_SYNC_QUEUE: 'job_seek_applied_sync_queue',
+  APPLIED_LAST_SYNC: 'job_seek_applied_last_sync',
+  DEMO_APPLIED_INDEX_CACHE: 'job_seek_demo_applied_index_cache',
+  DEMO_APPLIED_RECORDS: 'job_seek_demo_applied_records',
 } as const
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS]
