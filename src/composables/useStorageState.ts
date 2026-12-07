@@ -39,24 +39,27 @@ export async function initializeStorageState(): Promise<void> {
       storageService.get<JobDetails | null>(STORAGE_KEYS.CURRENT_JOB, null),
     ])
 
-    settingsState.value = savedSettings
+    settingsState.value = { ...DEFAULT_SETTINGS, ...(savedSettings || {}) }
     cvProfileState.value = savedCV
     if (currentJobState.value === null) {
       currentJobState.value = savedJob
     }
-    if (savedSettings.activeTab) {
-      activeTabState.value = savedSettings.activeTab
+    if (settingsState.value.activeTab) {
+      activeTabState.value = settingsState.value.activeTab
     }
 
     // Apply initial theme class
-    applyThemeClass(savedSettings.theme)
+    applyThemeClass(settingsState.value.theme)
 
     isInitialized.value = true
 
     // Listen for storage changes from other tabs or background worker
     storageService.addChangeListener((changes) => {
       if (changes[STORAGE_KEYS.SETTINGS]?.newValue) {
-        settingsState.value = changes[STORAGE_KEYS.SETTINGS].newValue
+        settingsState.value = {
+          ...DEFAULT_SETTINGS,
+          ...changes[STORAGE_KEYS.SETTINGS].newValue,
+        }
         applyThemeClass(settingsState.value.theme)
       }
       if (changes[STORAGE_KEYS.CV_PROFILE]) {

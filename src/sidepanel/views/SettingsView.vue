@@ -45,7 +45,7 @@ const {
 } = useApplicationTracker()
 
 const showApiKey = ref(false)
-const inputApiKey = ref(settings.value.geminiApiKey)
+const inputApiKey = ref(settings.value.geminiApiKey || '')
 const selectedModel = ref(settings.value.geminiModel || 'gemini-2.0-flash')
 const inputUseDemoGemini = ref(settings.value.useDemoGeminiMode || false)
 const availableModelsList = ref<GeminiModelInfo[]>(settings.value.availableGeminiModels || [])
@@ -55,6 +55,15 @@ const isSaving = ref(false)
 // Gemini API Key Validation State
 const isValidatingKey = ref(false)
 const keyValidationResult = ref<ConnectionValidationResult | null>(null)
+
+watch(
+  () => settings.value.geminiApiKey,
+  (val) => {
+    if (typeof val === 'string' && val !== inputApiKey.value && !inputApiKey.value) {
+      inputApiKey.value = val
+    }
+  }
+)
 
 watch(
   () => settings.value.availableGeminiModels,
@@ -92,7 +101,7 @@ const isUsingCustomClientId = computed(() =>
 )
 
 const formattedLastSynced = computed(() => {
-  if (!syncState.value.lastSyncedAt) return 'Belum pernah disinkronkan'
+  if (!syncState.value?.lastSyncedAt) return 'Belum pernah disinkronkan'
   try {
     const d = new Date(syncState.value.lastSyncedAt)
     return d.toLocaleString('id-ID', {
@@ -220,7 +229,7 @@ const handleValidateApiKey = async () => {
         selectedModel.value = GeminiClientService.getBestDefaultModel(models)
       }
       await updateSettings({
-        geminiApiKey: inputApiKey.value.trim(),
+        geminiApiKey: (inputApiKey.value || '').trim(),
         geminiModel: selectedModel.value,
         availableGeminiModels: models,
         geminiKeyValid: true,
@@ -238,11 +247,11 @@ const handleSaveSettings = async () => {
   isSaving.value = true
   try {
     await updateSettings({
-      geminiApiKey: inputApiKey.value.trim(),
+      geminiApiKey: (inputApiKey.value || '').trim(),
       geminiModel: selectedModel.value,
       availableGeminiModels: availableModelsList.value,
       useDemoGeminiMode: inputUseDemoGemini.value,
-      googleClientId: inputGoogleClientId.value.trim(),
+      googleClientId: (inputGoogleClientId.value || '').trim(),
       useDemoDriveMode: inputUseDemoMode.value,
     })
     saveSuccess.value = 'Pengaturan berhasil disimpan!'
@@ -338,7 +347,7 @@ const handleClearAllStorage = async () => {
         <button
           type="button"
           @click="handleValidateApiKey"
-          :disabled="isValidatingKey || !inputApiKey.trim()"
+          :disabled="isValidatingKey || !(inputApiKey || '').trim()"
           class="flex w-full items-center justify-center space-x-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs font-medium text-indigo-700 shadow-sm hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300 transition-colors"
         >
           <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': isValidatingKey }" />
@@ -637,7 +646,7 @@ const handleClearAllStorage = async () => {
                 ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
                 : pendingSyncCount > 0
                   ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
-                  : syncState.status === 'synced'
+                  : syncState?.status === 'synced'
                     ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400'
                     : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300'
           "
@@ -649,7 +658,7 @@ const handleClearAllStorage = async () => {
                 ? 'Perlu Izin Ulang'
                 : pendingSyncCount > 0
                   ? `${pendingSyncCount} Menunggu Sync`
-                  : syncState.status === 'synced'
+                  : syncState?.status === 'synced'
                     ? 'Tersinkronisasi'
                     : 'Siap Sinkron'
           }}

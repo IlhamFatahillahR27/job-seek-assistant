@@ -5,7 +5,7 @@
  */
 
 import { storageService, STORAGE_KEYS } from './storage'
-import type { AppSettings, GoogleAuthStatus } from '@/types/settings'
+import { DEFAULT_SETTINGS, type AppSettings, type GoogleAuthStatus } from '@/types/settings'
 
 export interface GoogleUserProfile {
   id: string
@@ -403,10 +403,11 @@ export class GoogleAuthService {
     try {
       const settings = await storageService.get<AppSettings>(
         STORAGE_KEYS.SETTINGS,
-        {} as AppSettings
+        { ...DEFAULT_SETTINGS }
       )
       if (settings.googleAccessToken === token || !token) {
         await storageService.set(STORAGE_KEYS.SETTINGS, {
+          ...DEFAULT_SETTINGS,
           ...settings,
           googleAuthStatus: 'disconnected',
           googleAccessToken: '',
@@ -519,10 +520,11 @@ export class GoogleAuthService {
   ): Promise<void> {
     const current = await storageService.get<AppSettings>(
       STORAGE_KEYS.SETTINGS,
-      {} as AppSettings
+      { ...DEFAULT_SETTINGS }
     )
 
     const updated: AppSettings = {
+      ...DEFAULT_SETTINGS,
       ...current,
       googleAuthStatus: 'connected',
       googleUserEmail: profile.email,

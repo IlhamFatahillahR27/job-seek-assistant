@@ -3,6 +3,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { WifiOff, Wifi, Info, X, Settings, Sparkles, LogOut, ShieldAlert, RefreshCw } from 'lucide-vue-next'
 import Header from './components/Header.vue'
 import TabNav from './components/TabNav.vue'
+import StatusFooter from './components/StatusFooter.vue'
 import GeminiApiKeyModal from './components/GeminiApiKeyModal.vue'
 import WelcomeView from './views/WelcomeView.vue'
 import AnalysisView from './views/AnalysisView.vue'
@@ -242,6 +243,9 @@ const currentViewComponent = computed(() => {
           <component :is="currentViewComponent" />
         </keep-alive>
       </main>
+
+      <!-- Bottom Status Footer (Google Workspace, Gemini Key, CV Status) -->
+      <StatusFooter />
 
       <!-- Gemini API Key Modal (Triggered post-login if key is missing) -->
       <GeminiApiKeyModal
