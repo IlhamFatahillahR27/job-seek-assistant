@@ -1,8 +1,13 @@
 import { ref } from 'vue'
 import { useCurrentJob, useAppSettings } from './useStorageState'
 import { GeminiClientService } from '@/services/geminiClient'
+import { extractJobFromDocument } from '@/content/scrapers'
+import { getRestrictedPageError, isAllowedPosterImageUrl } from '@/utils/sanitizer'
 import type { JobDetails } from '@/types/job'
 import type { ExtensionMessage } from '@/types/messages'
+
+const MAX_POSTER_IMAGE_BYTES = 5 * 1024 * 1024 // 5 MB
+const POSTER_FETCH_TIMEOUT_MS = 10000
 
 export function useJobExtractor() {
   const { currentJob, saveCurrentJob, clearCurrentJob } = useCurrentJob()
@@ -37,15 +42,9 @@ export function useJobExtractor() {
       }
 
       const url = activeTab.url || ''
-      if (
-        url.startsWith('chrome://') ||
-        url.startsWith('chrome-extension://') ||
-        url.startsWith('edge://') ||
-        url.startsWith('about:')
-      ) {
-        throw new Error(
-          'Halaman sistem internal peramban tidak dapat diekstrak. Silakan buka halaman lowongan kerja di portal atau situs karir publik.'
-        )
+      const restrictedError = getRestrictedPageError(url)
+      if (restrictedError) {
+        throw new Error(restrictedError)
       }
 
       // 2. Send SCRAPE_JOB_PAGE message to the content script in active tab
@@ -56,27 +55,89 @@ export function useJobExtractor() {
         } as ExtensionMessage)
       } catch (sendErr: any) {
         console.warn('[useJobExtractor] Direct message failed, attempting dynamic injection or bridge:', sendErr)
-        
-        // Auto-recovery: If content script was not injected (e.g. after extension reload),
-        // dynamically inject it on demand using chrome.scripting API!
-        try {
+
+        const tryDynamicInject = async () => {
           if (chrome.scripting && chrome.runtime?.getManifest) {
             const manifest = chrome.runtime.getManifest()
             const scriptFiles = manifest.content_scripts?.[0]?.js
             if (scriptFiles && scriptFiles.length > 0) {
               await chrome.scripting.executeScript({
-                target: { tabId: activeTab.id },
+                target: { tabId: activeTab.id! },
                 files: scriptFiles,
               })
               // Short breather for the listener to bind
               await new Promise((r) => setTimeout(r, 200))
-              response = await chrome.tabs.sendMessage(activeTab.id, {
+              return await chrome.tabs.sendMessage(activeTab.id!, {
                 type: 'SCRAPE_JOB_PAGE',
               } as ExtensionMessage)
             }
           }
+          return null
+        }
+
+        // Self-contained fallback for custom career sites (outside static content_scripts matches):
+        // reads page HTML via chrome.scripting.executeScript({ func }) without requiring web_accessible_resources,
+        // then parses it inside an inert DOMParser document in the Side Panel.
+        const tryInlineDomExtraction = async () => {
+          if (!chrome.scripting?.executeScript || typeof DOMParser === 'undefined') return null
+          const results = await chrome.scripting.executeScript({
+            target: { tabId: activeTab.id! },
+            func: () => ({
+              html: document.documentElement?.outerHTML?.slice(0, 1_500_000) || '',
+              title: document.title || '',
+              url: window.location.href || '',
+            }),
+          })
+          const snapshot = results?.[0]?.result
+          if (!snapshot || !snapshot.html) return null
+
+          const inertDoc = new DOMParser().parseFromString(snapshot.html, 'text/html')
+          if (!inertDoc.title && snapshot.title) {
+            inertDoc.title = snapshot.title
+          }
+          const jobDetails = extractJobFromDocument(inertDoc, snapshot.url || url)
+          return {
+            type: 'SCRAPE_JOB_SUCCESS',
+            payload: jobDetails,
+          }
+        }
+
+        // Auto-recovery: dynamically inject on demand using chrome.scripting API
+        try {
+          response = await tryDynamicInject()
         } catch (injectErr) {
-          console.warn('[useJobExtractor] Dynamic injection fallback failed:', injectErr)
+          console.warn('[useJobExtractor] Initial dynamic injection failed:', injectErr)
+        }
+
+        if (!response) {
+          try {
+            response = await tryInlineDomExtraction()
+          } catch (inlineErr) {
+            console.warn('[useJobExtractor] Inline extraction before permission prompt failed:', inlineErr)
+          }
+        }
+
+        // If on a custom HTTPS career page without pre-granted host permission, request per-origin permission on user gesture
+        if (!response && url && typeof chrome.permissions?.request === 'function') {
+          try {
+            const parsedOrigin = new URL(url)
+            if (parsedOrigin.protocol === 'https:') {
+              const originPattern = `${parsedOrigin.origin}/*`
+              const granted = await chrome.permissions.request({ origins: [originPattern] })
+              if (granted) {
+                try {
+                  response = await tryDynamicInject()
+                } catch {
+                  // Fall back to self-contained inline snapshot extraction
+                }
+                if (!response) {
+                  response = await tryInlineDomExtraction()
+                }
+              }
+            }
+          } catch (permErr) {
+            console.warn('[useJobExtractor] Optional host permission request failed:', permErr)
+          }
         }
 
         if (!response) {
@@ -85,8 +146,13 @@ export function useJobExtractor() {
               type: 'SCRAPE_JOB_PAGE',
             } as ExtensionMessage)
           } catch {
+            if (!url) {
+              throw new Error(
+                'Ekstensi tidak memiliki izin membaca halaman ini (halaman sistem peramban atau tab berpindah). Buka halaman lowongan kerja publik lalu klik ikon ekstensi kembali.'
+              )
+            }
             throw new Error(
-              'Ekstensi belum tersambung ke halaman ini. Silakan muat ulang (refresh/F5) halaman lowongan kerja tersebut lalu coba lagi.'
+              'Ekstensi belum tersambung ke halaman ini. Silakan muat ulang (refresh/F5) halaman lowongan kerja tersebut atau berikan izin akses situs lalu coba lagi.'
             )
           }
         }
@@ -106,7 +172,16 @@ export function useJobExtractor() {
           jobData.url = url
         }
 
-        const isInstagram = jobData.platform === 'instagram' || url.includes('instagram.com')
+        const isInstagram =
+          jobData.platform === 'instagram' ||
+          (() => {
+            try {
+              const parsed = new URL(url)
+              return /(^|\.)instagram\.com$/i.test(parsed.hostname)
+            } catch {
+              return false
+            }
+          })()
         const hasPosterImages = !!(jobData.posterImages && jobData.posterImages.length > 0)
         const isDescIncomplete =
           !jobData.description ||
@@ -125,16 +200,49 @@ export function useJobExtractor() {
 
             if (hasPosterImages && jobData.posterImages) {
               for (const imgUrl of jobData.posterImages.slice(0, 3)) {
+                if (!isAllowedPosterImageUrl(imgUrl)) {
+                  console.warn('[useJobExtractor] Blocked disallowed poster image URL:', imgUrl)
+                  continue
+                }
+
                 if (imgUrl.startsWith('data:')) {
                   const mime = imgUrl.substring(imgUrl.indexOf(':') + 1, imgUrl.indexOf(';')) || 'image/jpeg'
                   const b64 = imgUrl.split(',')[1]
                   if (b64) imagesForAi.push({ data: b64, mimeType: mime })
                 } else {
-                  // Fetch image from URL in extension context
+                  // Fetch validated HTTPS CDN image without credentials and with strict size/type bounds
+                  const controller = new AbortController()
+                  const timeoutId = setTimeout(() => controller.abort(), POSTER_FETCH_TIMEOUT_MS)
                   try {
-                    const res = await fetch(imgUrl)
+                    const res = await fetch(imgUrl, {
+                      credentials: 'omit',
+                      signal: controller.signal,
+                    })
+                    clearTimeout(timeoutId)
+
                     if (res.ok) {
+                      const contentLength = Number(res.headers?.get?.('content-length') || 0)
+                      if (contentLength > MAX_POSTER_IMAGE_BYTES) {
+                        console.warn('[useJobExtractor] Skipped oversized poster image:', contentLength)
+                        continue
+                      }
+
+                      const contentType = (res.headers?.get?.('content-type') || '').toLowerCase()
+                      if (contentType && !contentType.startsWith('image/')) {
+                        console.warn('[useJobExtractor] Skipped non-image poster response:', contentType)
+                        continue
+                      }
+
                       const blob = await res.blob()
+                      if (blob.size > MAX_POSTER_IMAGE_BYTES) {
+                        console.warn('[useJobExtractor] Skipped oversized poster blob:', blob.size)
+                        continue
+                      }
+                      if (blob.type && !blob.type.toLowerCase().startsWith('image/')) {
+                        console.warn('[useJobExtractor] Skipped non-image poster blob:', blob.type)
+                        continue
+                      }
+
                       const b64 = await new Promise<string | null>((resolve) => {
                         const reader = new FileReader()
                         reader.onloadend = () => {
@@ -149,6 +257,7 @@ export function useJobExtractor() {
                       }
                     }
                   } catch (fetchErr) {
+                    clearTimeout(timeoutId)
                     console.warn('[useJobExtractor] Could not fetch poster image URL:', imgUrl, fetchErr)
                   }
                 }
@@ -190,8 +299,14 @@ export function useJobExtractor() {
               id: jobData.id || aiJob.id,
               url: jobData.url,
               platform: jobData.platform || aiJob.platform,
-              title: aiJob.title && !aiJob.title.includes('Software Engineer') ? aiJob.title : jobData.title || aiJob.title,
-              company: aiJob.company && !aiJob.company.includes('Perusahaan') ? aiJob.company : jobData.company || aiJob.company,
+              title:
+                aiJob.title && aiJob.title !== 'Posisi Lowongan'
+                  ? aiJob.title
+                  : jobData.title || aiJob.title,
+              company:
+                aiJob.company && aiJob.company !== 'Perusahaan'
+                  ? aiJob.company
+                  : jobData.company || aiJob.company,
               posterImages: jobData.posterImages,
               extractionMethod: 'ai',
             }

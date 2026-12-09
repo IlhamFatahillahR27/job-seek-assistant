@@ -7,34 +7,31 @@
 import { extractJobFromDocument } from './scrapers'
 import type { ExtensionMessage } from '@/types/messages'
 
-console.log('[JobSeekAssistant v1.2.0] Content script initialized on:', window.location.href)
+const CONTENT_SCRIPT_GUARD_KEY = '__JSA_CONTENT_SCRIPT_REGISTERED__'
 
-// Listen for scrape requests from Side Panel or Background Worker
-chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
-  if (message.type === 'SCRAPE_JOB_PAGE') {
-    try {
-      console.log('[JobSeekAssistant v1.2.0] SCRAPE_JOB_PAGE message received on:', window.location.href)
-      const jobDetails = extractJobFromDocument(document, window.location.href)
-      console.log('[JobSeekAssistant v1.2.0] Extraction success:', {
-        platform: jobDetails.platform,
-        title: jobDetails.title,
-        company: jobDetails.company,
-        descLength: jobDetails.description?.length,
-        hasRequirements: !!jobDetails.requirements,
-      })
-      sendResponse({
-        type: 'SCRAPE_JOB_SUCCESS',
-        payload: jobDetails,
-      })
-    } catch (error: any) {
-      console.error('[JobSeekAssistant v1.2.0 ContentScript] Extraction error:', error)
-      sendResponse({
-        type: 'API_ERROR',
-        error: error.message || 'Gagal mengekstrak data lowongan dari halaman ini.',
-      })
+// Singleton guard: prevents duplicate message listeners when dynamically re-injected
+if (!(globalThis as any)[CONTENT_SCRIPT_GUARD_KEY]) {
+  ;(globalThis as any)[CONTENT_SCRIPT_GUARD_KEY] = true
+
+  // Listen for scrape requests from Side Panel or Background Worker
+  chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
+    if (message && typeof message === 'object' && message.type === 'SCRAPE_JOB_PAGE') {
+      try {
+        const jobDetails = extractJobFromDocument(document, window.location.href)
+        sendResponse({
+          type: 'SCRAPE_JOB_SUCCESS',
+          payload: jobDetails,
+        })
+      } catch (error: any) {
+        console.error('[JobSeekAssistant ContentScript] Extraction error:', error)
+        sendResponse({
+          type: 'API_ERROR',
+          error: error?.message || 'Gagal mengekstrak data lowongan dari halaman ini.',
+        })
+      }
     }
-  }
 
-  // Return false/undefined since extraction is synchronous
-  return false
-})
+    // Return false/undefined since extraction is synchronous
+    return false
+  })
+}

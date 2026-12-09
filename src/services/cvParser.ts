@@ -165,11 +165,11 @@ export class CVParserService {
     }
 
     try {
-      // In web extension environment, configure worker from extension assets
+      // In web extension environment (Side Panel or Service Worker), configure worker from extension assets
       if (pdfjsLib.GlobalWorkerOptions) {
-        if (typeof window !== 'undefined' && (window as any).chrome?.runtime?.getURL) {
+        if (typeof chrome !== 'undefined' && chrome.runtime?.getURL) {
           try {
-            pdfjsLib.GlobalWorkerOptions.workerSrc = (window as any).chrome.runtime.getURL('assets/pdf.worker.mjs')
+            pdfjsLib.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('assets/pdf.worker.mjs')
           } catch {
             pdfjsLib.GlobalWorkerOptions.workerSrc = ''
           }
@@ -293,7 +293,9 @@ export class CVParserService {
       }
     }
 
-    return 'Teks dokumen PDF tidak dapat diekstrak secara otomatis. Dokumen mungkin merupakan pindaian gambar (scan) atau terenkripsi. Silakan gunakan opsi Input / Paste CV Manual.'
+    throw new Error(
+      'Teks dokumen PDF tidak dapat diekstrak secara otomatis. Dokumen mungkin merupakan pindaian gambar (scan) atau terenkripsi. Silakan gunakan opsi Input / Paste CV Manual.'
+    )
   }
 
   /**

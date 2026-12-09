@@ -3,8 +3,9 @@ import {
   processScrapedContent,
   domToFormattedText,
   detectWorkplaceType,
+  matchesHostname,
 } from './utils'
-import { cleanJobText, extractEmailsFromText } from '@/utils/sanitizer'
+import { cleanJobText, extractEmailsFromText, isAllowedPosterImageUrl } from '@/utils/sanitizer'
 
 /**
  * Instagram Post Scraper
@@ -16,8 +17,7 @@ export class InstagramScraper implements JobScraper {
   readonly name = 'Instagram Post'
 
   matches(url: string): boolean {
-    const lower = url.toLowerCase()
-    return lower.includes('instagram.com/p/') || lower.includes('instagram.com/reel/') || lower.includes('instagram.com')
+    return matchesHostname(url, [/(^|\.)instagram\.com$/i])
   }
 
   extract(doc: Document, url: string): ScrapeResult | null {
@@ -153,7 +153,7 @@ export class InstagramScraper implements JobScraper {
         }
       }
 
-      if (bestSrc && (bestSrc.startsWith('http') || bestSrc.startsWith('data:'))) {
+      if (bestSrc && isAllowedPosterImageUrl(bestSrc)) {
         if (!images.includes(bestSrc)) {
           images.push(bestSrc)
         }

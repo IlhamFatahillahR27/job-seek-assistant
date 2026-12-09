@@ -98,10 +98,29 @@ describe('GoogleAuthService Unit Tests', () => {
     expect(status.status).toBe('connected')
   })
 
-  it('should handle custom OAuth Client ID via launchWebAuthFlow', async () => {
+  it('should handle custom OAuth Client ID via launchWebAuthFlow and include drive.appdata scope', async () => {
     const result = await GoogleAuthService.login('custom-client-id-123.apps.googleusercontent.com')
     expect(result.token).toBe('mock_flow_token_999')
     expect(chromeMock.identity.launchWebAuthFlow).toHaveBeenCalled()
+
+    const authCallArg = chromeMock.identity.launchWebAuthFlow.mock.calls[0][0]
+    expect(decodeURIComponent(authCallArg.url)).toContain(
+      'https://www.googleapis.com/auth/drive.appdata'
+    )
+  })
+
+  it('should detect when a custom OAuth Client ID differs from the default Client ID', () => {
+    expect(GoogleAuthService.isUsingCustomClientId({ googleClientId: '' })).toBe(false)
+    expect(
+      GoogleAuthService.isUsingCustomClientId({
+        googleClientId: 'another-custom-client-999.apps.googleusercontent.com',
+      })
+    ).toBe(true)
+
+    const defaultId = GoogleAuthService.getDefaultClientId()
+    if (defaultId) {
+      expect(GoogleAuthService.isUsingCustomClientId({ googleClientId: defaultId })).toBe(false)
+    }
   })
 
   it('validateClientId should reject API keys (AIza) and invalid formats immediately', () => {

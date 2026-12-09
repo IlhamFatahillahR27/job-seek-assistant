@@ -1,36 +1,42 @@
 // Background Service Worker (Manifest V3)
-// Configures extension behavior and handles cross-context messages
+// Configures extension behavior and handles privileged cross-context messages
 
 import { GoogleAuthService } from '@/services/googleAuth'
 import { GoogleDriveService, GoogleDriveError } from '@/services/googleDrive'
-import { CVParserService } from '@/services/cvParser'
-import { CVSyncService } from '@/services/cvSync'
 import { MimeBuilderService, type MimeAttachment } from '@/services/mimeBuilder'
 import { GmailClientService, GmailClientError } from '@/services/gmailClient'
 import { storageService, STORAGE_KEYS } from '@/services/storage'
+import { getRestrictedPageError } from '@/utils/sanitizer'
 import type { ExtensionMessage } from '@/types/messages'
-import type { CVProfile } from '@/types/cv'
 import type { EmailDispatchResult, EmailDispatchHistoryItem } from '@/types/email'
 
-chrome.runtime.onInstalled.addListener(async () => {
-  console.log('[JobSeekAssistant] Extension installed/updated.')
-
-  // Open side panel when the toolbar action icon is clicked
+async function configureSidePanelBehavior(): Promise<void> {
   if (chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
     try {
       await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
-      console.log('[JobSeekAssistant] Side panel behavior configured: openPanelOnActionClick=true')
     } catch (error) {
       console.warn('[JobSeekAssistant] Failed to set side panel behavior:', error)
     }
   }
-})
+}
+
+if (typeof chrome !== 'undefined' && chrome.runtime?.onInstalled) {
+  chrome.runtime.onInstalled.addListener(async () => {
+    await configureSidePanelBehavior()
+  })
+}
+
+if (typeof chrome !== 'undefined' && chrome.runtime?.onStartup) {
+  chrome.runtime.onStartup.addListener(async () => {
+    await configureSidePanelBehavior()
+  })
+}
 
 async function withTokenRefresh<T>(
   action: (token: string) => Promise<T>,
   contextDesc = 'operasi Google Workspace'
 ): Promise<T> {
-  let token = await GoogleAuthService.getValidToken(false)
+  const token = await GoogleAuthService.getValidToken(false)
   if (!token) {
     throw new Error('Google Workspace belum terhubung. Silakan hubungkan akun Google di tab Pengaturan.')
   }
@@ -50,14 +56,14 @@ async function withTokenRefresh<T>(
       await GoogleAuthService.invalidateToken(token)
       const freshToken = await GoogleAuthService.getValidToken(false)
       if (freshToken) {
-        console.info(`[Background] Token refreshed successfully. Retrying ${contextDesc}...`)
         return await action(freshToken)
       } else {
-        // Mark status as disconnected
         const settings = await storageService.get<any>(STORAGE_KEYS.SETTINGS, {})
         await storageService.set(STORAGE_KEYS.SETTINGS, {
           ...settings,
           googleAuthStatus: 'disconnected',
+          googleAccessToken: '',
+          googleTokenExpiresAt: 0,
         })
         throw new Error('Sesi Google Workspace telah berakhir. Silakan klik tombol "Hubungkan Akun Google" di tab Pengaturan.')
       }
@@ -66,133 +72,53 @@ async function withTokenRefresh<T>(
   }
 }
 
-function isPrivilegedSender(sender: chrome.runtime.MessageSender): boolean {
-  // Sender must match extension's own ID
-  if (sender.id && chrome.runtime?.id && sender.id !== chrome.runtime.id) {
+export function isPrivilegedSender(sender: chrome.runtime.MessageSender): boolean {
+  // Sender must explicitly match this extension's own runtime ID
+  if (!sender.id || !chrome.runtime?.id || sender.id !== chrome.runtime.id) {
     return false
   }
-  // Content scripts running inside web pages have sender.tab defined.
-  // Internal UI (Sidepanel, Popup) do not have sender.tab and have chrome-extension:// origin.
+  // Content scripts running inside web pages always have sender.tab defined.
+  // Internal extension UI (Sidepanel) has no sender.tab.
   if (sender.tab) {
     return false
   }
   return true
 }
 
-// Listen for cross-context messages from Side Panel, Popup, or Content Script
-chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendResponse) => {
-  // Handle async response by returning true
+const PRIVILEGED_MESSAGE_TYPES = new Set([
+  'SCRAPE_JOB_PAGE',
+  'SEND_GMAIL_REQUEST',
+])
+
+// Listen for cross-context messages from internal Side Panel UI
+if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+  chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendResponse) => {
+  if (!message || typeof message !== 'object' || typeof (message as any).type !== 'string') {
+    return false
+  }
+
+  const messageType = message.type
+
   const handleMessage = async () => {
     try {
-      const privilegedMessageTypes = [
-        'GOOGLE_AUTH_REQUEST',
-        'GOOGLE_LOGOUT_REQUEST',
-        'DRIVE_LIST_FILES_REQUEST',
-        'DRIVE_FETCH_CV_REQUEST',
-        'SYNC_CV_REQUEST',
-        'SEND_GMAIL_REQUEST',
-      ]
-
-      if (privilegedMessageTypes.includes(message.type) && !isPrivilegedSender(sender)) {
+      if (PRIVILEGED_MESSAGE_TYPES.has(messageType) && !isPrivilegedSender(sender)) {
         throw new Error('Akses ditolak: Operasi istimewa ini hanya dapat dipanggil dari antarmuka internal ekstensi.')
       }
 
       switch (message.type) {
-        case 'GOOGLE_AUTH_REQUEST': {
-          const authResult = await GoogleAuthService.login(message.payload?.customClientId)
-          return {
-            type: 'GOOGLE_AUTH_SUCCESS',
-            payload: {
-              token: authResult.token,
-              email: authResult.profile.email,
-              name: authResult.profile.name,
-              avatar: authResult.profile.picture,
-            },
-          }
-        }
-
-        case 'GOOGLE_AUTH_CHECK': {
-          const statusResult = await GoogleAuthService.checkAuthStatus()
-          return {
-            status: statusResult.status,
-            profile: statusResult.profile,
-          }
-        }
-
-        case 'GOOGLE_LOGOUT_REQUEST': {
-          await GoogleAuthService.logout()
-          return { success: true }
-        }
-
-        case 'DRIVE_LIST_FILES_REQUEST': {
-          const files = await withTokenRefresh(
-            (t) => GoogleDriveService.listFiles(t, message.payload?.query),
-            'memuat berkas Google Drive'
-          )
-          return {
-            type: 'DRIVE_LIST_FILES_SUCCESS',
-            payload: files,
-          }
-        }
-
-        case 'DRIVE_FETCH_CV_REQUEST': {
-          const { fileId, fileName, mimeType } = message.payload
-          const downloaded = await withTokenRefresh(
-            (t) => GoogleDriveService.downloadFileContent(t, fileId, mimeType, fileName),
-            'mengunduh berkas CV Google Drive'
-          )
-
-          let rawText = ''
-          if (typeof downloaded.content === 'string') {
-            rawText = downloaded.content
-          } else {
-            rawText = await CVParserService.extractTextFromPdf(downloaded.content)
-          }
-
-          const profile = CVParserService.parseTextToProfile(rawText, {
-            fileName: downloaded.fileName,
-            fileId: downloaded.fileId,
-            source: 'google_drive',
-            mimeType: downloaded.mimeType,
-            checksum: downloaded.checksum,
-            driveModifiedTime: downloaded.modifiedTime,
-            fileSize: typeof downloaded.content !== 'string' ? downloaded.content.byteLength : undefined,
-          })
-
-          await storageService.set(STORAGE_KEYS.CV_PROFILE, profile)
-          return {
-            type: 'DRIVE_FETCH_CV_SUCCESS',
-            payload: profile,
-          }
-        }
-
-        case 'SYNC_CV_REQUEST': {
-          const currentProfile = await storageService.get<CVProfile | null>(STORAGE_KEYS.CV_PROFILE, null)
-          if (!currentProfile) {
-            throw new Error('Tidak ada CV yang tersimpan untuk disinkronkan.')
-          }
-
-          const syncResult = await withTokenRefresh(
-            (t) => CVSyncService.syncWithDrive(t, currentProfile),
-            'sinkronisasi CV Google Drive'
-          )
-          return {
-            type: 'SYNC_CV_SUCCESS',
-            payload: syncResult,
-          }
-        }
-
         case 'SCRAPE_JOB_PAGE': {
           const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true })
           if (!activeTab || !activeTab.id) {
             throw new Error('Tidak ada tab aktif yang ditemukan.')
           }
-          if (activeTab.url?.startsWith('chrome://') || activeTab.url?.startsWith('chrome-extension://') || activeTab.url?.startsWith('edge://')) {
-            throw new Error('Halaman sistem peramban tidak dapat diekstrak. Silakan buka halaman lowongan kerja pada website publik.')
+
+          const restrictedError = getRestrictedPageError(activeTab.url)
+          if (restrictedError) {
+            throw new Error(restrictedError)
           }
+
           try {
-            const response = await chrome.tabs.sendMessage(activeTab.id, { type: 'SCRAPE_JOB_PAGE' })
-            return response
+            return await chrome.tabs.sendMessage(activeTab.id, { type: 'SCRAPE_JOB_PAGE' })
           } catch (tabErr) {
             // Auto-inject content script if receiving end does not exist (e.g. extension reload)
             if (chrome.scripting && chrome.runtime?.getManifest) {
@@ -217,6 +143,13 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
 
         case 'SEND_GMAIL_REQUEST': {
           const payload = message.payload
+          if (!payload || typeof payload !== 'object') {
+            throw new Error('Payload permintaan pengiriman email tidak valid.')
+          }
+          if (payload.action !== 'draft' && payload.action !== 'direct') {
+            throw new Error('Tindakan pengiriman Gmail tidak valid (harus "draft" atau "direct").')
+          }
+
           const recipientClean = payload.recipientEmail?.trim()
           if (!recipientClean) {
             throw new Error('Alamat email penerima tidak boleh kosong.')
@@ -233,6 +166,9 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
           if (!payload.body?.trim()) {
             throw new Error('Isi email tidak boleh kosong.')
           }
+
+          const subjectClean = payload.subject.trim()
+          const bodyText = payload.body
 
           const dispatchResult = await withTokenRefresh(async (activeToken) => {
             let attachment: MimeAttachment | undefined
@@ -256,17 +192,19 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
             }
 
             const rawBase64Url = MimeBuilderService.buildRfc2822Base64Url({
-              to: payload.recipientEmail,
-              subject: payload.subject,
-              body: payload.body,
+              to: recipientClean,
+              subject: subjectClean,
+              body: bodyText,
               attachment,
             })
 
             let res: any
             if (payload.action === 'draft') {
               res = await GmailClientService.createDraft(activeToken, rawBase64Url)
-            } else {
+            } else if (payload.action === 'direct') {
               res = await GmailClientService.sendMessage(activeToken, rawBase64Url)
+            } else {
+              throw new Error('Tindakan pengiriman Gmail tidak valid.')
             }
             return { res, attachment }
           }, 'pengiriman Gmail')
@@ -287,8 +225,8 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
             )
             const historyItem: EmailDispatchHistoryItem = {
               id: `dispatch_${Date.now()}`,
-              recipientEmail: payload.recipientEmail,
-              subject: payload.subject,
+              recipientEmail: recipientClean,
+              subject: subjectClean,
               action: payload.action,
               status: 'success',
               draftId: dispatchResult.res.draftId,
@@ -312,14 +250,15 @@ chrome.runtime.onMessage.addListener((message: ExtensionMessage, sender, sendRes
           return null
       }
     } catch (error: any) {
-      console.error(`[Background] Error handling message "${message.type}":`, error)
+      console.error(`[Background] Error handling message "${messageType}":`, error)
       return {
         type: 'API_ERROR',
-        error: error.message || 'Terjadi kesalahan internal',
+        error: error?.message || 'Terjadi kesalahan internal',
       }
     }
   }
 
   handleMessage().then(sendResponse)
   return true // Indicates async response
-})
+  })
+}

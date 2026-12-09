@@ -4,6 +4,7 @@ import App from '@/sidepanel/App.vue'
 import WelcomeView from '@/sidepanel/views/WelcomeView.vue'
 import GeminiApiKeyModal from '@/sidepanel/components/GeminiApiKeyModal.vue'
 import Header from '@/sidepanel/components/Header.vue'
+import StatusFooter from '@/sidepanel/components/StatusFooter.vue'
 import AnalysisView from '@/sidepanel/views/AnalysisView.vue'
 import { setupChromeMock } from '../mocks/chrome'
 import { useSession, useNavigation, useCVProfile, useAppSettings } from '@/composables/useStorageState'
@@ -59,14 +60,17 @@ describe('Welcome Flow, Demo Lifecycle & Onboarding Unit Tests', () => {
     expect(isDemo.value).toBe(false)
   })
 
-  it('Header should display Demo Sync badge cleanly without crowding other icons', async () => {
+  it('StatusFooter should display Demo Sync badge while Header stays clean with only Riwayat and theme controls', async () => {
     const { startDemoSession } = useSession()
     await startDemoSession()
 
-    const wrapper = mount(Header)
-    expect(wrapper.text()).toContain('Demo Sync')
-    const headerButtons = wrapper.findAll('button').map((b) => b.text())
+    const headerWrapper = mount(Header)
+    expect(headerWrapper.text()).toContain('Riwayat')
+    const headerButtons = headerWrapper.findAll('button').map((b) => b.text())
     expect(headerButtons.some((txt) => txt.includes('Selesai'))).toBe(false)
+
+    const footerWrapper = mount(StatusFooter)
+    expect(footerWrapper.text()).toContain('Demo Sync')
   })
 
   it('ending demo session returns isSessionActive to false (back to WelcomeView)', async () => {

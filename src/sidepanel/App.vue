@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { WifiOff, Wifi, Info, X, Settings, Sparkles, LogOut } from 'lucide-vue-next'
+import { ref, computed, onMounted, watch } from 'vue'
+import { WifiOff, Wifi, Info, X, Settings, Sparkles, LogOut, ShieldAlert, RefreshCw } from 'lucide-vue-next'
 import Header from './components/Header.vue'
 import TabNav from './components/TabNav.vue'
+import StatusFooter from './components/StatusFooter.vue'
 import GeminiApiKeyModal from './components/GeminiApiKeyModal.vue'
 import WelcomeView from './views/WelcomeView.vue'
 import AnalysisView from './views/AnalysisView.vue'
@@ -11,40 +12,73 @@ import CVProfileView from './views/CVProfileView.vue'
 import SettingsView from './views/SettingsView.vue'
 import { useNavigation, useSession, initializeStorageState } from '@/composables/useStorageState'
 import { useNetworkStatus } from '@/composables/useNetworkStatus'
+import { useApplicationTracker } from '@/composables/useApplicationTracker'
 
 const { activeTab, setActiveTab } = useNavigation()
 const { isSessionActive, isDemo, endDemoSession, handleSessionExpired, settings } = useSession()
 const { isOnline, reconnected } = useNetworkStatus()
+const {
+  needsReconsent,
+  pendingSyncCount,
+  initTracker,
+  syncNow,
+  reconsentAndSync,
+} = useApplicationTracker()
 
 const showGeminiModal = ref(false)
 const showApiKeyNotice = ref(false)
+const isReconsenting = ref(false)
 
 const handleEndDemo = async () => {
   await endDemoSession()
 }
 
+const handleReconsent = async () => {
+  isReconsenting.value = true
+  try {
+    await reconsentAndSync()
+  } catch {
+    // Error handled reactively by auth/tracker state
+  } finally {
+    isReconsenting.value = false
+  }
+}
+
+watch(
+  isSessionActive,
+  async (active) => {
+    if (active) {
+      await initTracker(true)
+    }
+  }
+)
+
+watch(isOnline, async (online, prevOnline) => {
+  if (online && prevOnline === false && isSessionActive.value && !isDemo.value && pendingSyncCount.value > 0) {
+    await syncNow()
+  }
+})
+
 onMounted(async () => {
   await initializeStorageState()
 
-  // Validate session expiration on startup
-  if (settings.value.googleAuthStatus === 'connected' && !isDemo.value) {
-    if (settings.value.googleTokenExpiresAt && Date.now() > settings.value.googleTokenExpiresAt) {
-      await handleSessionExpired(
-        'Sesi login Google telah berakhir. Silakan masuk kembali untuk melanjutkan akses fitur.'
-      )
-    } else {
-      try {
-        const { GoogleAuthService } = await import('@/services/googleAuth')
-        const statusRes = await GoogleAuthService.checkAuthStatus()
-        if (statusRes.status === 'disconnected') {
-          await handleSessionExpired(
-            'Sesi login Google telah berakhir. Silakan masuk kembali untuk melanjutkan akses fitur.'
-          )
-        }
-      } catch {
-        // Non-fatal if offline
+  // Validate session expiration on startup (skip disconnecting when offline - BUG-01)
+  if (settings.value.googleAuthStatus === 'connected' && !isDemo.value && isOnline.value) {
+    try {
+      const { GoogleAuthService } = await import('@/services/googleAuth')
+      const statusRes = await GoogleAuthService.checkAuthStatus()
+      if (statusRes.status === 'disconnected' && !statusRes.offline) {
+        await handleSessionExpired(
+          'Sesi login Google telah berakhir. Silakan masuk kembali untuk melanjutkan akses fitur.'
+        )
       }
+    } catch {
+      // Non-fatal if offline or transient network error
     }
+  }
+
+  if (isSessionActive.value) {
+    await initTracker(true)
   }
 })
 
@@ -143,6 +177,29 @@ const currentViewComponent = computed(() => {
         <span>Koneksi internet terhubung kembali!</span>
       </div>
 
+      <!-- Graceful v1.2.0 -> v1.3.0 OAuth Re-Consent Banner (drive.appdata) -->
+      <div
+        v-if="needsReconsent"
+        class="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200"
+        role="alert"
+      >
+        <div class="flex items-start gap-2 min-w-0">
+          <ShieldAlert class="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+          <span class="text-[11px] leading-snug">
+            Pembaruan v1.3.0 memerlukan izin sinkronisasi Dashboard. Klik untuk hubungkan ulang akun Google Anda.
+          </span>
+        </div>
+        <button
+          type="button"
+          @click="handleReconsent"
+          :disabled="isReconsenting"
+          class="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-[10px] font-semibold text-white shadow-xs hover:bg-amber-700 disabled:opacity-50 transition-colors shrink-0"
+        >
+          <RefreshCw class="h-3 w-3" :class="{ 'animate-spin': isReconsenting }" />
+          <span>{{ isReconsenting ? 'Menghubungkan...' : 'Hubungkan Ulang' }}</span>
+        </button>
+      </div>
+
       <!-- Post-login Gemini Notice Banner (shown if modal is closed) -->
       <div
         v-if="showApiKeyNotice"
@@ -180,6 +237,9 @@ const currentViewComponent = computed(() => {
           <component :is="currentViewComponent" />
         </keep-alive>
       </main>
+
+      <!-- Bottom Status Footer (Google Workspace, Gemini Key, CV Status) -->
+      <StatusFooter />
 
       <!-- Gemini API Key Modal (Triggered post-login if key is missing) -->
       <GeminiApiKeyModal

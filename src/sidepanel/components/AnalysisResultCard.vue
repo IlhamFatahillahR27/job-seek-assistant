@@ -207,7 +207,7 @@ const handleProceedToEmail = () => {
         <div
           v-for="(gap, idx) in analysis.missingSkills"
           :key="idx"
-          class="rounded-lg border border-gray-200 bg-gray-50/70 p-2 text-xs dark:border-gray-700/80 dark:bg-gray-750"
+          class="rounded-lg border border-gray-200 bg-gray-50/70 p-2 text-xs dark:border-gray-700/80 dark:bg-gray-900/60"
         >
           <div class="flex items-center justify-between">
             <span class="font-medium text-gray-900 dark:text-gray-100">
@@ -261,6 +261,9 @@ const handleProceedToEmail = () => {
         <span>Buat Draf Email Lamaran</span>
         <ArrowRight class="h-3.5 w-3.5" />
       </button>
+
+      <!-- Optional Applied Tracking Action Slot (v1.3.0) -->
+      <slot name="applied-action" />
 
       <!-- Secondary Controls: Re-analyze & Clear -->
       <div class="flex items-center space-x-2">

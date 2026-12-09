@@ -1,12 +1,16 @@
 import type { JobScraper, ScrapeResult } from './types'
-import { queryText, processScrapedContent, detectWorkplaceType, domToFormattedText } from './utils'
+import { queryText, processScrapedContent, detectWorkplaceType, domToFormattedText, parseWebUrl } from './utils'
 
 export class LinkedInScraper implements JobScraper {
   readonly platform = 'linkedin' as const
   readonly name = 'LinkedIn Jobs'
 
   matches(url: string): boolean {
-    return /linkedin\.com\/(jobs|in\/jobs)/i.test(url)
+    const parsed = parseWebUrl(url)
+    if (!parsed) return false
+    const host = parsed.hostname.toLowerCase()
+    if (!/(^|\.)linkedin\.com$/i.test(host)) return false
+    return /^\/(?:jobs|in\/jobs)(?:\/|$)/i.test(parsed.pathname)
   }
 
   extract(doc: Document, url: string): ScrapeResult | null {

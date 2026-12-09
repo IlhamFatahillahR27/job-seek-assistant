@@ -1,12 +1,12 @@
 import type { JobScraper, ScrapeResult } from './types'
-import { queryText, processScrapedContent, domToFormattedText } from './utils'
+import { queryText, processScrapedContent, domToFormattedText, matchesHostname } from './utils'
 
 export class IndeedScraper implements JobScraper {
   readonly platform = 'indeed' as const
   readonly name = 'Indeed'
 
   matches(url: string): boolean {
-    return /indeed\.com/i.test(url)
+    return matchesHostname(url, [/(^|\.)indeed\.com$/i])
   }
 
   extract(doc: Document, url: string): ScrapeResult | null {

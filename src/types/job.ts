@@ -2,7 +2,7 @@
  * Job Details and Extraction Type Definitions
  */
 
-export type JobPlatform = 'linkedin' | 'glints' | 'jobstreet' | 'indeed' | 'instagram' | 'custom'
+export type JobPlatform = 'linkedin' | 'glints' | 'jobstreet' | 'indeed' | 'instagram' | 'custom' | 'other'
 
 export type WorkplaceType = 'Remote' | 'Hybrid' | 'On-site' | 'Unspecified'
 

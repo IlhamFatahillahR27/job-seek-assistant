@@ -13,11 +13,17 @@ export default defineManifest({
   version: pkg.version,
   description: 'AI-Powered Job Application Assistant with CV Grounding and Gmail Integration',
   icons: {
-    48: 'public/logo.png',
+    16: 'icons/icon-16.png',
+    32: 'icons/icon-32.png',
+    48: 'icons/icon-48.png',
+    128: 'icons/icon-128.png',
   },
   action: {
     default_icon: {
-      48: 'public/logo.png',
+      16: 'icons/icon-16.png',
+      32: 'icons/icon-32.png',
+      48: 'icons/icon-48.png',
+      128: 'icons/icon-128.png',
     },
     default_title: 'Buka Job Seek Assistant',
   },
@@ -27,7 +33,20 @@ export default defineManifest({
   },
   content_scripts: [{
     js: ['src/content/main.ts'],
-    matches: ['https://*/*'],
+    matches: [
+      'https://*.linkedin.com/*',
+      'https://*.glints.com/*',
+      'https://*.jobstreet.co.id/*',
+      'https://*.jobstreet.com/*',
+      'https://*.jobstreet.com.my/*',
+      'https://*.jobstreet.com.sg/*',
+      'https://*.jobstreet.com.ph/*',
+      'https://*.jobsdb.com/*',
+      'https://*.seek.com.au/*',
+      'https://*.seek.co.nz/*',
+      'https://*.indeed.com/*',
+      'https://*.instagram.com/*',
+    ],
   }],
   permissions: [
     'sidePanel',
@@ -40,24 +59,22 @@ export default defineManifest({
     'https://generativelanguage.googleapis.com/*',
     'https://gmail.googleapis.com/*',
     'https://www.googleapis.com/*',
+    'https://oauth2.googleapis.com/*',
+  ],
+  optional_host_permissions: [
+    'https://*/*',
   ],
   oauth2: {
     client_id: googleClientId,
     scopes: [
       'https://www.googleapis.com/auth/drive.readonly',
+      'https://www.googleapis.com/auth/drive.appdata',
       'https://www.googleapis.com/auth/userinfo.email',
       'https://www.googleapis.com/auth/userinfo.profile',
       'https://www.googleapis.com/auth/gmail.compose',
-      'https://www.googleapis.com/auth/gmail.send',
     ],
   },
   side_panel: {
     default_path: 'src/sidepanel/index.html',
   },
-  web_accessible_resources: [
-    {
-      resources: ['assets/pdf.worker.mjs'],
-      matches: ['<all_urls>'],
-    },
-  ],
 })

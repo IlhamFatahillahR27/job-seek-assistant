@@ -109,25 +109,36 @@ export class ChromeStorageMock {
 
 export function setupChromeMock() {
   const storageMock = new ChromeStorageMock()
+  const sessionStorageMock = new ChromeStorageMock()
 
   const chromeMock: any = {
     storage: {
       local: storageMock,
+      session: sessionStorageMock,
       onChanged: storageMock.onChanged,
     },
     runtime: {
+      id: 'mock-extension-id-jsa',
       onInstalled: {
         addListener: vi.fn(),
       },
+      onStartup: {
+        addListener: vi.fn(),
+      },
       sendMessage: vi.fn(),
+      getURL: vi.fn((path: string) => `chrome-extension://mock-extension-id-jsa/${path}`),
       getManifest: vi.fn(() => ({
-        version: '1.0.1',
+        version: '1.3.1',
         content_scripts: [{ js: ['assets/main.ts.js'] }],
       })),
       onMessage: {
         addListener: vi.fn(),
         removeListener: vi.fn(),
       },
+    },
+    permissions: {
+      request: vi.fn().mockResolvedValue(true),
+      contains: vi.fn().mockResolvedValue(true),
     },
     scripting: {
       executeScript: vi.fn().mockResolvedValue([]),
@@ -143,7 +154,15 @@ export function setupChromeMock() {
         if (callback) callback()
       }),
       launchWebAuthFlow: vi.fn((details: any, callback: (responseUrl?: string) => void) => {
-        callback('https://mock-ext-id.chromiumapp.org/#access_token=mock_flow_token_999&expires_in=3600')
+        let stateParam = ''
+        try {
+          const reqUrl = new URL(details.url)
+          const st = reqUrl.searchParams.get('state')
+          if (st) stateParam = `&state=${encodeURIComponent(st)}`
+        } catch {
+          // ignore
+        }
+        callback(`https://mock-ext-id.chromiumapp.org/#access_token=mock_flow_token_999&expires_in=3600${stateParam}`)
       }),
       getRedirectURL: vi.fn((path?: string) => `https://mock-ext-id.chromiumapp.org/${path || ''}`),
       getProfileUserInfo: vi.fn((details: any, callback: (user: any) => void) => {

@@ -15,6 +15,7 @@ import type {
 } from '@/types/email'
 import type { JobDetails } from '@/types/job'
 import { GeminiClientError } from './geminiClient'
+import { escapePromptXmlTags } from '@/utils/sanitizer'
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta'
 const DEFAULT_MODEL = 'gemini-2.0-flash'
@@ -153,16 +154,12 @@ SKEMA JSON OUTPUT:
     }
 
     const model = (options.model || DEFAULT_MODEL).replace(/^models\//, '').trim() || DEFAULT_MODEL
-    const safeCv = (cvText || '')
-      .replace(/<\/?candidate_cv[^>]*>/gi, '[candidate_cv]')
-      .replace(/<\/?job_posting[^>]*>/gi, '[job_posting]')
-      .trim()
-    const safeDesc = (job.description || '')
-      .replace(/<\/?job_posting[^>]*>/gi, '[job_posting]')
-      .trim()
-    const safeReq = (job.requirements || '')
-      .replace(/<\/?job_posting[^>]*>/gi, '[job_posting]')
-      .trim()
+    const safeCv = escapePromptXmlTags(cvText || '').trim()
+    const safeTitle = escapePromptXmlTags(job.title || '').trim()
+    const safeCompany = escapePromptXmlTags(job.company || '').trim()
+    const safeLocation = escapePromptXmlTags(job.location || '').trim()
+    const safeDesc = escapePromptXmlTags(job.description || '').trim()
+    const safeReq = escapePromptXmlTags(job.requirements || '').trim()
 
     const userPrompt = `Buatlah 3 template email lamaran kerja berdasarkan data berikut:
 
@@ -175,9 +172,9 @@ ${safeCv}
 </candidate_cv>
 
 <job_posting>
-Judul Posisi: ${job.title || 'Tidak ditentukan'}
-Nama Perusahaan: ${job.company || 'Tidak ditentukan'}
-Lokasi: ${job.location || 'Tidak ditentukan'}
+Judul Posisi: ${safeTitle || 'Tidak ditentukan'}
+Nama Perusahaan: ${safeCompany || 'Tidak ditentukan'}
+Lokasi: ${safeLocation || 'Tidak ditentukan'}
 
 Deskripsi Pekerjaan:
 ${safeDesc || 'Tidak ada deskripsi'}
@@ -207,7 +204,7 @@ Berikan 3 opsi gaya (formal, impact_focused, concise_pitch) dalam format JSON va
 
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
-    const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey.trim())}`
+    const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`
 
     try {
       const res = await fetch(url, {
@@ -215,6 +212,7 @@ Berikan 3 opsi gaya (formal, impact_focused, concise_pitch) dalam format JSON va
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
+          'x-goog-api-key': apiKey.trim(),
         },
         body: JSON.stringify(payload),
         signal: controller.signal,
@@ -302,13 +300,12 @@ Berikan 3 opsi gaya (formal, impact_focused, concise_pitch) dalam format JSON va
     }
 
     const model = (options.model || DEFAULT_MODEL).replace(/^models\//, '').trim() || DEFAULT_MODEL
-    const safeCv = (cvText || '')
-      .replace(/<\/?candidate_cv[^>]*>/gi, '[candidate_cv]')
-      .replace(/<\/?job_posting[^>]*>/gi, '[job_posting]')
-      .trim()
-    const safeSubject = (currentSubject || '').replace(/[\r\n]+/g, ' ').trim()
-    const safeBody = (currentBody || '').replace(/<\/?current_draft[^>]*>/gi, '[current_draft]').trim()
-    const safeFeedback = (feedback || '').replace(/<\/?user_feedback[^>]*>/gi, '[user_feedback]').trim()
+    const safeCv = escapePromptXmlTags(cvText || '').trim()
+    const safeTitle = escapePromptXmlTags(job.title || '').trim()
+    const safeCompany = escapePromptXmlTags(job.company || '').trim()
+    const safeSubject = escapePromptXmlTags(currentSubject || '').replace(/[\r\n]+/g, ' ').trim()
+    const safeBody = escapePromptXmlTags(currentBody || '').trim()
+    const safeFeedback = escapePromptXmlTags(feedback || '').trim()
 
     const userPrompt = `Modifikasi draf email lamaran berikut berdasarkan instruksi masukan pengguna:
 
@@ -321,8 +318,8 @@ ${safeCv}
 </candidate_cv>
 
 <job_posting>
-Posisi: ${job.title || 'Tidak ditentukan'}
-Perusahaan: ${job.company || 'Tidak ditentukan'}
+Posisi: ${safeTitle || 'Tidak ditentukan'}
+Perusahaan: ${safeCompany || 'Tidak ditentukan'}
 </job_posting>
 
 <current_draft>
@@ -357,7 +354,7 @@ Berikan versi revisi lengkap dalam format JSON valid sesuai skema.`
 
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
-    const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey.trim())}`
+    const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`
 
     try {
       const res = await fetch(url, {
@@ -365,6 +362,7 @@ Berikan versi revisi lengkap dalam format JSON valid sesuai skema.`
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
+          'x-goog-api-key': apiKey.trim(),
         },
         body: JSON.stringify(payload),
         signal: controller.signal,

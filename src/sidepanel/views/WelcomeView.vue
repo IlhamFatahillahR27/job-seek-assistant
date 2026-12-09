@@ -12,6 +12,7 @@ const { startDemoSession, sessionNotice, clearSessionNotice } = useSession()
 
 const isLoggingIn = ref(false)
 const errorMessage = ref<string | null>(null)
+const logoLoadFailed = ref(false)
 
 const handleLogin = async () => {
   errorMessage.value = null
@@ -45,13 +46,17 @@ const handleStartDemo = async () => {
       <div class="relative flex items-center justify-center mb-4">
         <div class="absolute -inset-2 rounded-2xl bg-indigo-500/20 blur-xl dark:bg-indigo-600/30"></div>
         <img
-          src="/logo.png"
+          v-if="!logoLoadFailed"
+          :src="'/logo.png'"
           alt="Job Seek Assistant Logo"
           class="relative h-20 w-20 rounded-2xl object-contain shadow-md ring-1 ring-black/5 dark:ring-white/10"
-          onerror="this.style.display='none'; this.nextElementSibling.style.display='flex'"
+          @error="logoLoadFailed = true"
         />
         <!-- Fallback icon if logo fails to render -->
-        <div class="hidden relative h-20 w-20 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-md">
+        <div
+          v-else
+          class="relative flex h-20 w-20 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-md"
+        >
           <Sparkles class="h-10 w-10" />
         </div>
       </div>

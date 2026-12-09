@@ -1,5 +1,11 @@
 import type { JobScraper, ScrapeResult } from './types'
-import { queryText, processScrapedContent, domToFormattedText } from './utils'
+import {
+  queryText,
+  processScrapedContent,
+  domToFormattedText,
+  matchesHostname,
+  parseHtmlToFormattedText,
+} from './utils'
 import { cleanDomElement } from '@/utils/sanitizer'
 import { UniversalScraper } from './universal'
 
@@ -8,11 +14,10 @@ export class JobstreetScraper implements JobScraper {
   readonly name = 'Jobstreet / SEEK'
 
   matches(url: string): boolean {
-    return (
-      /(?:jobstreet|jobsdb)\.(?:co\.id|com|com\.sg|com\.my|com\.ph|com\.hk)|id\.jobstreet\.com|my\.jobstreet\.com|sg\.jobstreet\.com|ph\.jobstreet\.com|seek\.(?:com\.au|co\.nz)/i.test(
-        url
-      )
-    )
+    return matchesHostname(url, [
+      /(^|\.)(?:jobstreet|jobsdb)\.(?:co\.id|com|com\.sg|com\.my|com\.ph|com\.hk)$/i,
+      /(^|\.)seek\.(?:com\.au|co\.nz)$/i,
+    ])
   }
 
   extract(doc: Document, url: string): ScrapeResult | null {
@@ -242,15 +247,8 @@ export class JobstreetScraper implements JobScraper {
           try {
             const data = JSON.parse(s.textContent || '')
             if (data && (data['@type'] === 'JobPosting' || data.title)) {
-              let cleanDesc = data.description || ''
-              try {
-                const tempDiv = doc.createElement('div')
-                tempDiv.innerHTML = cleanDesc
-                cleanDomElement(tempDiv)
-                cleanDesc = tempDiv.textContent?.trim() || cleanDesc
-              } catch {
-                cleanDesc = cleanDesc.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
-              }
+              const rawDesc = typeof data.description === 'string' ? data.description : ''
+              const cleanDesc = parseHtmlToFormattedText(rawDesc) || rawDesc
 
               const processed = processScrapedContent({
                 title: data.title,
@@ -356,9 +354,7 @@ export class JobstreetScraper implements JobScraper {
 
         // Only return if both title AND a non-empty description are available
         if (title && descHtml && descHtml.trim().length > 30) {
-          const tempDiv = doc.createElement('div')
-          tempDiv.innerHTML = descHtml
-          const cleanDesc = domToFormattedText(tempDiv)
+          const cleanDesc = parseHtmlToFormattedText(descHtml)
 
           const processed = processScrapedContent({
             title,

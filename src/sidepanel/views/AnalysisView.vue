@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import {
   Sparkles,
   Globe,
   Edit3,
   CheckCircle,
+  CheckCircle2,
   AlertCircle,
   RefreshCw,
   Trash2,
@@ -14,16 +15,21 @@ import {
   Building,
   Briefcase,
   Save,
+  BookmarkCheck,
+  Info,
+  RotateCcw,
 } from 'lucide-vue-next'
-import { useAppSettings, useCVProfile, useNavigation } from '@/composables/useStorageState'
+import { useAppSettings, useCVProfile, useNavigation, useSession } from '@/composables/useStorageState'
 import { useJobExtractor } from '@/composables/useJobExtractor'
 import { useJobAnalysis } from '@/composables/useJobAnalysis'
+import { useApplicationTracker } from '@/composables/useApplicationTracker'
 import AnalysisResultCard from '../components/AnalysisResultCard.vue'
 import type { JobDetails } from '@/types/job'
 
 const { settings } = useAppSettings()
 const { cvProfile } = useCVProfile()
 const { setActiveTab } = useNavigation()
+const { isDemo } = useSession()
 const {
   currentAnalysis,
   isAnalyzing,
@@ -44,25 +50,110 @@ const {
   resetJob,
   createEmptyJob,
 } = useJobExtractor()
+const {
+  isMarkingApplied,
+  getExistingApplication,
+  markAsApplied,
+  openDashboard,
+  formatStatusLabel,
+  formatAppliedDate,
+} = useApplicationTracker()
 
 // Local editable copy to support responsive review and editing
 const editableJob = ref<JobDetails>(currentJob.value || createEmptyJob())
 const showManualForm = ref(!!currentJob.value)
 const isSaved = ref(false)
+const showReapplyConfirm = ref(false)
+const appliedFeedback = ref<{
+  type: 'synced' | 'queued' | 'demo' | 'error'
+  message: string
+} | null>(null)
+
+const canMarkApplied = computed(() =>
+  Boolean(editableJob.value.title?.trim() || editableJob.value.company?.trim())
+)
+
+const existingApplication = computed(() => getExistingApplication(editableJob.value))
+
+const matchingAnalysis = computed(() => {
+  const analysis = currentAnalysis.value
+  if (!analysis || analysis.jobId !== editableJob.value.id) return null
+  if (!isDemo.value && analysis.isDemo) return null
+  return analysis
+})
 
 // Sync local form when currentJob changes from background/storage
 watch(
   currentJob,
-  (newJob) => {
+  (newJob, oldJob) => {
     if (newJob) {
       editableJob.value = JSON.parse(JSON.stringify(newJob))
       showManualForm.value = true
     } else {
       editableJob.value = createEmptyJob()
     }
+    if (newJob?.id !== oldJob?.id) {
+      appliedFeedback.value = null
+      showReapplyConfirm.value = false
+    }
   },
   { immediate: true, deep: true }
 )
+
+const handleMarkAsApplied = async (isReapply = false) => {
+  if (!canMarkApplied.value || isMarkingApplied.value) return
+
+  if (existingApplication.value && !isReapply) {
+    return
+  }
+
+  appliedFeedback.value = null
+  showReapplyConfirm.value = false
+
+  try {
+    // Persist any manual edits to currentJob first
+    await updateJob(editableJob.value)
+
+    const result = await markAsApplied({
+      job: editableJob.value,
+      method: 'portal_extension',
+      analysis: matchingAnalysis.value,
+      cvFileName: cvProfile.value?.fileName,
+    })
+
+    if (result.isDemo) {
+      appliedFeedback.value = {
+        type: 'demo',
+        message:
+          'Tersimpan lokal (Mode Demo). Login dengan akun Google untuk sinkronisasi ke Web Dashboard.',
+      }
+    } else if (result.synced) {
+      appliedFeedback.value = {
+        type: 'synced',
+        message: matchingAnalysis.value
+          ? 'Berhasil ditandai Applied (dengan hasil Analisa AI) & tersinkronisasi ke Dashboard!'
+          : 'Berhasil ditandai Applied & tersinkronisasi ke Dashboard!',
+      }
+    } else if (result.needsReconsent) {
+      appliedFeedback.value = {
+        type: 'queued',
+        message:
+          'Tersimpan lokal. Klik "Hubungkan Ulang" pada banner di atas untuk menyinkronkan ke Dashboard.',
+      }
+    } else {
+      appliedFeedback.value = {
+        type: 'queued',
+        message:
+          'Tersimpan lokal (menunggu koneksi). Data akan otomatis disinkronkan ke Dashboard saat online.',
+      }
+    }
+  } catch (err: any) {
+    appliedFeedback.value = {
+      type: 'error',
+      message: err?.message || 'Gagal mencatat status Applied.',
+    }
+  }
+}
 
 const handleExtract = async () => {
   try {
@@ -110,6 +201,8 @@ const handleReset = async () => {
   editableJob.value = createEmptyJob()
   showManualForm.value = false
   isSaved.value = false
+  appliedFeedback.value = null
+  showReapplyConfirm.value = false
 }
 
 const handleRunAnalysis = async (forceDemo = false) => {
@@ -282,6 +375,61 @@ const getPlatformBadge = (platform?: string) => {
       </div>
     </div>
 
+    <!-- Duplicate Application Warning / Info Badge (FR-EXT-03) -->
+    <div
+      v-if="existingApplication && canMarkApplied"
+      data-testid="duplicate-application-badge"
+      class="rounded-xl border border-emerald-200 bg-emerald-50/90 p-3 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200 space-y-1.5"
+    >
+      <div class="flex items-start justify-between gap-2">
+        <div class="flex items-start space-x-2 min-w-0">
+          <Info class="h-4 w-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+          <p class="text-[11px] leading-relaxed">
+            Anda sudah melamar lowongan ini pada
+            <strong>{{ formatAppliedDate(existingApplication.appliedDateLocal) }}</strong>
+            (Status: <strong>{{ formatStatusLabel(existingApplication.status) }}</strong>).
+          </p>
+        </div>
+        <button
+          type="button"
+          @click="openDashboard"
+          class="inline-flex items-center space-x-1 text-[10px] font-semibold text-emerald-700 hover:underline dark:text-emerald-300 shrink-0"
+        >
+          <span>Dashboard</span>
+          <ExternalLink class="h-3 w-3" />
+        </button>
+      </div>
+    </div>
+
+    <!-- Applied Feedback Toast / Banner -->
+    <div
+      v-if="appliedFeedback"
+      data-testid="applied-feedback-banner"
+      class="rounded-xl border p-2.5 text-xs flex items-center justify-between gap-2"
+      :class="
+        appliedFeedback.type === 'error'
+          ? 'border-red-200 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300'
+          : appliedFeedback.type === 'synced'
+            ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300'
+            : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300'
+      "
+    >
+      <div class="flex items-start space-x-2 min-w-0">
+        <CheckCircle2 v-if="appliedFeedback.type !== 'error'" class="h-4 w-4 shrink-0 mt-0.5" />
+        <AlertCircle v-else class="h-4 w-4 shrink-0 mt-0.5" />
+        <span class="text-[11px] leading-snug">{{ appliedFeedback.message }}</span>
+      </div>
+      <button
+        v-if="appliedFeedback.type === 'synced'"
+        type="button"
+        @click="openDashboard"
+        class="inline-flex items-center space-x-1 rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-emerald-700 transition-colors shrink-0"
+      >
+        <span>Lihat di Dashboard</span>
+        <ExternalLink class="h-2.5 w-2.5" />
+      </button>
+    </div>
+
     <!-- Review & Edit Job Details Card -->
     <div
       v-if="showManualForm"
@@ -452,15 +600,90 @@ const getPlatformBadge = (platform?: string) => {
         </div>
 
         <!-- Form Actions -->
-        <div class="pt-1 flex items-center space-x-2">
-          <button
-            type="button"
-            @click="handleSave"
-            class="flex flex-1 items-center justify-center space-x-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white shadow-sm hover:bg-indigo-700 transition-colors"
+        <div class="pt-1 space-y-2">
+          <div class="flex items-center space-x-2">
+            <button
+              type="button"
+              @click="handleSave"
+              class="flex flex-1 items-center justify-center space-x-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300 transition-colors"
+            >
+              <Save class="h-3.5 w-3.5" />
+              <span>{{ isSaved ? 'Tersimpan!' : 'Simpan Perubahan' }}</span>
+            </button>
+
+            <!-- Mark as Applied Button (FR-EXT-01) -->
+            <button
+              v-if="canMarkApplied && !existingApplication"
+              type="button"
+              data-testid="mark-applied-job-btn"
+              @click="handleMarkAsApplied(false)"
+              :disabled="isMarkingApplied"
+              class="flex flex-1 items-center justify-center space-x-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-medium text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 transition-colors"
+              :title="matchingAnalysis ? 'Catat Applied beserta hasil Analisa AI ke Dashboard' : 'Catat Applied ke Dashboard tanpa Analisa AI'"
+            >
+              <RefreshCw v-if="isMarkingApplied" class="h-3.5 w-3.5 animate-spin" />
+              <BookmarkCheck v-else class="h-3.5 w-3.5" />
+              <span>{{ isMarkingApplied ? 'Menyimpan...' : 'Tandai Applied' }}</span>
+            </button>
+
+            <button
+              v-else-if="canMarkApplied && existingApplication"
+              type="button"
+              data-testid="already-applied-job-btn"
+              @click="openDashboard"
+              class="flex flex-1 items-center justify-center space-x-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 transition-colors"
+              title="Sudah ditandai Applied — klik untuk melihat di Dashboard"
+            >
+              <CheckCircle2 class="h-3.5 w-3.5" />
+              <span>Sudah Dilamar ✓</span>
+            </button>
+          </div>
+
+          <!-- Secondary Re-apply Option & Hint -->
+          <div
+            v-if="canMarkApplied"
+            class="flex items-center justify-between text-[10px] text-gray-500 dark:text-gray-400"
           >
-            <Save class="h-3.5 w-3.5" />
-            <span>{{ isSaved ? 'Tersimpan!' : 'Simpan Perubahan' }}</span>
-          </button>
+            <span v-if="!existingApplication">
+              {{ matchingAnalysis ? 'Akan menyertakan skor & hasil Analisa AI.' : 'Bisa ditandai Applied langsung tanpa Analisa AI.' }}
+            </span>
+            <template v-else>
+              <span v-if="!showReapplyConfirm">
+                Tercatat {{ formatAppliedDate(existingApplication.appliedDateLocal) }}
+              </span>
+              <span v-else class="text-amber-700 dark:text-amber-300 font-medium">
+                Catat lamaran baru lagi untuk lowongan ini?
+              </span>
+
+              <div v-if="!showReapplyConfirm" class="flex items-center space-x-2">
+                <button
+                  type="button"
+                  @click="showReapplyConfirm = true"
+                  class="inline-flex items-center space-x-0.5 text-indigo-600 hover:underline dark:text-indigo-400 font-medium"
+                >
+                  <RotateCcw class="h-2.5 w-2.5" />
+                  <span>Catat Lamaran Ulang</span>
+                </button>
+              </div>
+              <div v-else class="flex items-center space-x-1.5">
+                <button
+                  type="button"
+                  @click="showReapplyConfirm = false"
+                  class="rounded border border-gray-300 px-1.5 py-0.5 text-[10px] text-gray-600 hover:bg-gray-100 dark:border-gray-700 dark:text-gray-300"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  @click="handleMarkAsApplied(true)"
+                  :disabled="isMarkingApplied"
+                  class="rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  Ya, Catat
+                </button>
+              </div>
+            </template>
+          </div>
         </div>
       </div>
     </div>
@@ -472,7 +695,35 @@ const getPlatformBadge = (platform?: string) => {
       :is-analyzing="isAnalyzing"
       @reanalyze="handleRunAnalysis()"
       @clear="handleClearAnalysis"
-    />
+    >
+      <template #applied-action>
+        <div v-if="canMarkApplied" class="space-y-1.5">
+          <button
+            v-if="!existingApplication"
+            type="button"
+            data-testid="mark-applied-analysis-btn"
+            @click="handleMarkAsApplied(false)"
+            :disabled="isMarkingApplied"
+            class="flex w-full items-center justify-center space-x-2 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50 transition-colors"
+          >
+            <RefreshCw v-if="isMarkingApplied" class="h-3.5 w-3.5 animate-spin" />
+            <BookmarkCheck v-else class="h-3.5 w-3.5" />
+            <span>{{ isMarkingApplied ? 'Menyimpan...' : 'Tandai Applied (+ Simpan Analisa AI)' }}</span>
+          </button>
+
+          <button
+            v-else
+            type="button"
+            @click="openDashboard"
+            class="flex w-full items-center justify-center space-x-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 transition-colors"
+          >
+            <CheckCircle2 class="h-3.5 w-3.5" />
+            <span>Sudah Dilamar (Applied) &bull; Lihat di Dashboard</span>
+            <ExternalLink class="h-3 w-3" />
+          </button>
+        </div>
+      </template>
+    </AnalysisResultCard>
 
     <!-- AI Analysis Trigger Card (When no active analysis) -->
     <div
@@ -517,7 +768,7 @@ const getPlatformBadge = (platform?: string) => {
       </div>
 
       <!-- Prerequisite Status Checklist -->
-      <div class="rounded-lg bg-gray-50 dark:bg-gray-750 p-2.5 space-y-2 text-[11px]">
+      <div class="rounded-lg border border-gray-100 bg-gray-50 dark:border-gray-700/70 dark:bg-gray-900/60 p-2.5 space-y-2 text-[11px]">
         <div class="flex items-center justify-between">
           <div class="flex items-center space-x-1.5">
             <CheckCircle v-if="cvProfile" class="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />

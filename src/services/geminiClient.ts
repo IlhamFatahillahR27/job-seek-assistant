@@ -11,6 +11,7 @@ import type {
   GeminiModelInfo,
 } from '@/types/analysis'
 import type { JobDetails } from '@/types/job'
+import { escapePromptXmlTags } from '@/utils/sanitizer'
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta'
 const DEFAULT_MODEL = 'gemini-2.0-flash'
@@ -120,12 +121,13 @@ SKEMA JSON OUTPUT:
     const timeoutId = setTimeout(() => controller.abort(), 12000)
 
     try {
-      const url = `${GEMINI_API_BASE}/models?key=${encodeURIComponent(trimmedKey)}`
+      const url = `${GEMINI_API_BASE}/models`
       const res = await fetch(url, {
         method: 'GET',
         signal: controller.signal,
         headers: {
           Accept: 'application/json',
+          'x-goog-api-key': trimmedKey,
         },
       })
 
@@ -391,7 +393,7 @@ SKEMA JSON OUTPUT:
 
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
-    const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`
+    const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(cleanModel)}:generateContent`
 
     try {
       const res = await fetch(url, {
@@ -399,6 +401,7 @@ SKEMA JSON OUTPUT:
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
+          'x-goog-api-key': apiKey,
         },
         body: JSON.stringify(payload),
         signal: controller.signal,
@@ -475,18 +478,13 @@ SKEMA JSON OUTPUT:
    * Constructs prompt with strict context isolation XML tags
    */
   private static buildAnalysisPrompt(cvText: string, job: JobDetails): string {
-    const safeCv = (cvText || '')
-      .replace(/<\/?candidate_cv[^>]*>/gi, '[candidate_cv]')
-      .replace(/<\/?job_posting[^>]*>/gi, '[job_posting]')
-      .trim()
-
-    const safeDesc = (job.description || '')
-      .replace(/<\/?job_posting[^>]*>/gi, '[job_posting]')
-      .trim()
-
-    const safeReq = (job.requirements || '')
-      .replace(/<\/?job_posting[^>]*>/gi, '[job_posting]')
-      .trim()
+    const safeCv = escapePromptXmlTags(cvText || '').trim()
+    const safeTitle = escapePromptXmlTags(job.title || '').trim()
+    const safeCompany = escapePromptXmlTags(job.company || '').trim()
+    const safeLocation = escapePromptXmlTags(job.location || '').trim()
+    const safeWorkplace = escapePromptXmlTags(job.workplaceType || '').trim()
+    const safeDesc = escapePromptXmlTags(job.description || '').trim()
+    const safeReq = escapePromptXmlTags(job.requirements || '').trim()
 
     return `Evaluasi kesesuaian antara kandidat dan lowongan berikut sesuai aturan anti-halusinasi:
 
@@ -495,10 +493,10 @@ ${safeCv}
 </candidate_cv>
 
 <job_posting>
-Judul Posisi: ${job.title || 'Tidak ditentukan'}
-Nama Perusahaan: ${job.company || 'Tidak ditentukan'}
-Lokasi: ${job.location || 'Tidak ditentukan'}
-Model Kerja: ${job.workplaceType || 'Tidak ditentukan'}
+Judul Posisi: ${safeTitle || 'Tidak ditentukan'}
+Nama Perusahaan: ${safeCompany || 'Tidak ditentukan'}
+Lokasi: ${safeLocation || 'Tidak ditentukan'}
+Model Kerja: ${safeWorkplace || 'Tidak ditentukan'}
 
 Deskripsi Lowongan:
 ${safeDesc || 'Tidak ada deskripsi'}
@@ -643,12 +641,23 @@ Berikan hasil evaluasi lengkap dalam format JSON yang valid.`
    * Helper to detect platform from vacancy URL
    */
   static detectPlatformFromUrl(url: string): 'linkedin' | 'glints' | 'jobstreet' | 'indeed' | 'instagram' | 'custom' {
-    const lower = url.toLowerCase()
-    if (lower.includes('linkedin.com')) return 'linkedin'
-    if (lower.includes('glints.com')) return 'glints'
-    if (lower.includes('jobstreet.') || lower.includes('seek.com') || lower.includes('jobsdb.com')) return 'jobstreet'
-    if (lower.includes('indeed.com')) return 'indeed'
-    if (lower.includes('instagram.com')) return 'instagram'
+    try {
+      const parsed = new URL(url)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'custom'
+      const host = parsed.hostname.toLowerCase()
+      if (/(^|\.)linkedin\.com$/i.test(host)) return 'linkedin'
+      if (/(^|\.)glints\.com$/i.test(host)) return 'glints'
+      if (
+        /(^|\.)(?:jobstreet|jobsdb)\.(?:co\.id|com|com\.sg|com\.my|com\.ph|com\.hk)$/i.test(host) ||
+        /(^|\.)seek\.(?:com\.au|co\.nz)$/i.test(host)
+      ) {
+        return 'jobstreet'
+      }
+      if (/(^|\.)indeed\.com$/i.test(host)) return 'indeed'
+      if (/(^|\.)instagram\.com$/i.test(host)) return 'instagram'
+    } catch {
+      // Invalid URL
+    }
     return 'custom'
   }
 
@@ -685,7 +694,11 @@ Berikan hasil evaluasi lengkap dalam format JSON yang valid.`
       throw new GeminiClientError('Teks halaman web atau poster gambar tidak tersedia untuk dianalisis oleh AI.')
     }
 
-    let userPrompt = `<webpage_url>${options.url}</webpage_url>\n<webpage_title>${options.pageTitle || ''}</webpage_title>\n<webpage_content>\n${options.pageText || ''}\n</webpage_content>`
+    const safeUrl = escapePromptXmlTags(options.url || '').trim()
+    const safePageTitle = escapePromptXmlTags(options.pageTitle || '').trim()
+    const safePageText = escapePromptXmlTags(options.pageText || '').trim()
+
+    let userPrompt = `<webpage_url>${safeUrl}</webpage_url>\n<webpage_title>${safePageTitle}</webpage_title>\n<webpage_content>\n${safePageText}\n</webpage_content>`
     if (hasImages) {
       userPrompt += '\n\nPeriksa juga gambar poster lowongan kerja yang dilampirkan. Ekstrak seluruh informasi lowongan kerja termasuk rincian yang ada di dalam gambar poster (posisi, perusahaan, tanggung jawab/responsibilities, kualifikasi/requirements, lokasi, dan email perekrut).'
     }
@@ -727,7 +740,7 @@ Berikan hasil evaluasi lengkap dalam format JSON yang valid.`
 
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
-    const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`
+    const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`
 
     try {
       const res = await fetch(url, {
@@ -735,6 +748,7 @@ Berikan hasil evaluasi lengkap dalam format JSON yang valid.`
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
+          'x-goog-api-key': apiKey,
         },
         body: JSON.stringify(payload),
         signal: controller.signal,

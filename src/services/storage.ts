@@ -12,21 +12,111 @@ export const STORAGE_KEYS = {
   ANALYSIS_HISTORY: 'job_seek_analysis_history',
   EMAIL_DRAFTS: 'job_seek_email_drafts',
   THEME: 'job_seek_theme',
+  APPLIED_INDEX_CACHE: 'job_seek_applied_index_cache',
+  APPLIED_SYNC_QUEUE: 'job_seek_applied_sync_queue',
+  APPLIED_LAST_SYNC: 'job_seek_applied_last_sync',
+  DEMO_APPLIED_INDEX_CACHE: 'job_seek_demo_applied_index_cache',
+  DEMO_APPLIED_RECORDS: 'job_seek_demo_applied_records',
+} as const
+
+export const SESSION_STORAGE_KEYS = {
+  GOOGLE_AUTH_SESSION: 'job_seek_google_auth_session',
 } as const
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS]
+export type SessionStorageKey = (typeof SESSION_STORAGE_KEYS)[keyof typeof SESSION_STORAGE_KEYS]
 
 export type StorageChangeListener = (changes: {
   [key: string]: { oldValue?: any; newValue?: any }
 }) => void
 
 class StorageService {
+  private memorySessionStore = new Map<string, any>()
+
   private isChromeStorageAvailable(): boolean {
     return (
       typeof chrome !== 'undefined' &&
       !!chrome.storage &&
       !!chrome.storage.local
     )
+  }
+
+  private isChromeSessionStorageAvailable(): boolean {
+    return (
+      typeof chrome !== 'undefined' &&
+      !!chrome.storage &&
+      !!chrome.storage.session
+    )
+  }
+
+  /**
+   * Retrieve an ephemeral value from chrome.storage.session (or in-memory fallback for tests/dev).
+   * Used for short-lived sensitive credentials such as OAuth access tokens.
+   */
+  async getSession<T>(key: string, defaultValue: T): Promise<T> {
+    try {
+      if (this.isChromeSessionStorageAvailable()) {
+        const result = await chrome.storage.session.get(key)
+        if (result && Object.prototype.hasOwnProperty.call(result, key)) {
+          return result[key] as T
+        }
+        return defaultValue
+      }
+
+      if (this.memorySessionStore.has(key)) {
+        return this.memorySessionStore.get(key) as T
+      }
+    } catch (error) {
+      console.error(`[StorageService] Error getting session key "${key}":`, error)
+    }
+    return defaultValue
+  }
+
+  /**
+   * Save an ephemeral value to chrome.storage.session (cleared when browser closes).
+   */
+  async setSession<T>(key: string, value: T): Promise<void> {
+    try {
+      if (this.isChromeSessionStorageAvailable()) {
+        await chrome.storage.session.set({ [key]: value })
+        return
+      }
+      this.memorySessionStore.set(key, value)
+    } catch (error) {
+      console.error(`[StorageService] Error setting session key "${key}":`, error)
+      throw error
+    }
+  }
+
+  /**
+   * Remove a key from session storage
+   */
+  async removeSession(key: string): Promise<void> {
+    try {
+      if (this.isChromeSessionStorageAvailable()) {
+        await chrome.storage.session.remove(key)
+        return
+      }
+      this.memorySessionStore.delete(key)
+    } catch (error) {
+      console.error(`[StorageService] Error removing session key "${key}":`, error)
+      throw error
+    }
+  }
+
+  /**
+   * Clear all session storage entries
+   */
+  async clearSession(): Promise<void> {
+    try {
+      if (this.isChromeSessionStorageAvailable()) {
+        await chrome.storage.session.clear()
+      }
+      this.memorySessionStore.clear()
+    } catch (error) {
+      console.error('[StorageService] Error clearing session storage:', error)
+      throw error
+    }
   }
 
   /**
@@ -103,6 +193,7 @@ class StorageService {
    */
   async clear(): Promise<void> {
     try {
+      await this.clearSession()
       if (this.isChromeStorageAvailable()) {
         await chrome.storage.local.clear()
         return
