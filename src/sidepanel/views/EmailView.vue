@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onActivated, watch } from 'vue'
 import {
   Mail,
   Send,
@@ -132,15 +132,29 @@ const quickFeedbackChips = [
   { label: '+ Bahasa Indonesia', text: 'Ubah draf email ke dalam Bahasa Indonesia baku dan profesional.' },
 ]
 
-onMounted(async () => {
-  // If templates are not yet generated but CV and Job exist, auto-generate initial draft
-  if (templates.value.length === 0 && cvProfile.value?.rawText && currentJob.value?.title) {
+const ensureTemplatesForCurrentJob = async () => {
+  // If templates are empty for the current job and both CV and Job exist, auto-generate draft
+  if (
+    templates.value.length === 0 &&
+    !isGenerating.value &&
+    cvProfile.value?.rawText &&
+    currentJob.value?.title
+  ) {
     try {
       await generateTemplates()
     } catch {
-      // Non-fatal on initial mount
+      // Non-fatal on mount/activation
     }
   }
+}
+
+onMounted(async () => {
+  await ensureTemplatesForCurrentJob()
+})
+
+// App.vue wraps views in <keep-alive>, so switching back after extracting a new job triggers onActivated
+onActivated(async () => {
+  await ensureTemplatesForCurrentJob()
 })
 
 const handleLanguageChange = async (lang: EmailLanguage) => {
@@ -267,7 +281,7 @@ const handleConfirmSend = async () => {
 }
 
 const openGmailDrafts = () => {
-  window.open('https://mail.google.com/mail/u/0/#drafts', '_blank')
+  window.open('https://mail.google.com/mail/u/0/#drafts', '_blank', 'noopener,noreferrer')
 }
 </script>
 
@@ -319,7 +333,7 @@ const openGmailDrafts = () => {
     <!-- Active Job Context Banner -->
     <div
       v-if="currentJob?.title"
-      class="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-2 text-xs dark:border-gray-800 dark:bg-gray-850"
+      class="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-2 text-xs dark:border-gray-700/80 dark:bg-gray-800"
     >
       <div class="min-w-0 pr-2">
         <span class="text-[10px] text-gray-500 uppercase tracking-wider font-semibold">Target Lowongan</span>
@@ -610,7 +624,7 @@ const openGmailDrafts = () => {
           </div>
         </label>
 
-        <div v-if="cvProfile?.fileId || cvProfile?.webViewLink" class="flex items-center justify-between pl-5 text-[11px] pt-0.5 border-t border-dashed border-gray-100 dark:border-gray-750">
+        <div v-if="cvProfile?.fileId || cvProfile?.webViewLink" class="flex items-center justify-between pl-5 text-[11px] pt-0.5 border-t border-dashed border-gray-100 dark:border-gray-700">
           <span class="text-[10px] text-gray-500 dark:text-gray-400">Tautan Cloud Drive:</span>
           <button
             type="button"
@@ -650,7 +664,7 @@ const openGmailDrafts = () => {
           :key="idx"
           type="button"
           @click="handleQuickChip(chip.text)"
-          class="rounded-md border border-indigo-200/80 bg-white px-2 py-0.5 text-[10px] text-indigo-700 hover:bg-indigo-50 dark:border-indigo-800 dark:bg-gray-800 dark:text-indigo-300 dark:hover:bg-gray-750 transition-colors"
+          class="rounded-md border border-indigo-200/80 bg-white px-2 py-0.5 text-[10px] text-indigo-700 hover:bg-indigo-50 dark:border-indigo-800 dark:bg-gray-800 dark:text-indigo-300 dark:hover:bg-gray-700 transition-colors"
         >
           {{ chip.label }}
         </button>
@@ -683,7 +697,7 @@ const openGmailDrafts = () => {
         type="button"
         @click="saveDraft"
         :disabled="isDispatching || !recipientEmail || !subject || !body"
-        class="flex items-center justify-center space-x-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-medium text-gray-700 shadow-xs hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-750 disabled:opacity-50 transition-colors"
+        class="flex items-center justify-center space-x-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-medium text-gray-700 shadow-xs hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 disabled:opacity-50 transition-colors"
       >
         <FileArchive class="h-3.5 w-3.5 text-gray-500" />
         <span>{{ isDispatching ? 'Menyimpan...' : 'Simpan ke Draft' }}</span>
@@ -783,7 +797,7 @@ const openGmailDrafts = () => {
           <h3 class="text-sm font-semibold">Konfirmasi Pengiriman Email</h3>
         </div>
 
-        <div class="rounded-lg border border-gray-100 bg-gray-50/70 p-2.5 text-xs dark:border-gray-800 dark:bg-gray-850 space-y-1.5">
+        <div class="rounded-lg border border-gray-100 bg-gray-50/70 p-2.5 text-xs dark:border-gray-700/80 dark:bg-gray-800 space-y-1.5">
           <div class="flex justify-between">
             <span class="text-gray-500">Penerima:</span>
             <span class="font-medium text-gray-900 dark:text-gray-100">{{ recipientEmail }}</span>
@@ -824,7 +838,7 @@ const openGmailDrafts = () => {
           <button
             type="button"
             @click="showConfirmModal = false"
-            class="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-750 transition-colors"
+            class="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700 transition-colors"
           >
             Batal
           </button>

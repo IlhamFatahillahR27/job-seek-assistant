@@ -95,6 +95,8 @@ SERTIFIKASI & PENGHARGAAN
 - Google Cloud Certified Associate Cloud Engineer (2023)
 - Meta Frontend Developer Professional Certificate (2022)`
 
+const MAX_DRIVE_FILE_BYTES = 10 * 1024 * 1024 // 10 MB
+
 export class GoogleDriveService {
   private static checkOffline(token: string): void {
     if (token !== 'demo_mock_token_12345' && typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -202,7 +204,7 @@ export class GoogleDriveService {
         modifiedTime: file.modifiedTime,
         size: file.size,
         iconLink: file.iconLink,
-        webViewLink: file.webViewLink || `https://drive.google.com/file/d/${file.id}/view`,
+        webViewLink: file.webViewLink || `https://drive.google.com/file/d/${encodeURIComponent(file.id)}/view`,
       }))
     } catch (err: any) {
       this.handleFetchError(err, 'memuat berkas dari Google Drive')
@@ -228,7 +230,8 @@ export class GoogleDriveService {
     this.checkOffline(token)
 
     const fields = 'id, name, mimeType, modifiedTime, size, md5Checksum, iconLink, webViewLink'
-    const endpoint = `https://www.googleapis.com/drive/v3/files/${fileId}?fields=${encodeURIComponent(
+    const encodedId = encodeURIComponent(fileId)
+    const endpoint = `https://www.googleapis.com/drive/v3/files/${encodedId}?fields=${encodeURIComponent(
       fields
     )}`
 
@@ -251,7 +254,7 @@ export class GoogleDriveService {
         modifiedTime: data.modifiedTime,
         size: data.size,
         iconLink: data.iconLink,
-        webViewLink: data.webViewLink || `https://drive.google.com/file/d/${data.id}/view`,
+        webViewLink: data.webViewLink || `https://drive.google.com/file/d/${encodeURIComponent(data.id)}/view`,
         md5Checksum: data.md5Checksum,
       }
     } catch (err: any) {
@@ -284,9 +287,20 @@ export class GoogleDriveService {
 
     this.checkOffline(token)
 
+    const encodedId = encodeURIComponent(fileId)
+
+    // Pre-download size guard based on Drive metadata to prevent OOM on huge PDFs
+    const metaSizeBytes = meta.size ? Number(meta.size) : 0
+    if (metaSizeBytes > MAX_DRIVE_FILE_BYTES) {
+      throw new GoogleDriveError(
+        `Ukuran berkas "${meta.name || fileName}" (${(metaSizeBytes / (1024 * 1024)).toFixed(1)} MB) melebihi batas aman pemrosesan CV (10 MB).`,
+        413
+      )
+    }
+
     // Google Docs -> Export as text/plain
     if (mimeType === 'application/vnd.google-apps.document') {
-      const exportUrl = `https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=text/plain`
+      const exportUrl = `https://www.googleapis.com/drive/v3/files/${encodedId}/export?mimeType=text/plain`
       try {
         const response = await fetch(exportUrl, {
           headers: {
@@ -313,7 +327,7 @@ export class GoogleDriveService {
     }
 
     // Binary file (PDF) -> Download alt=media as ArrayBuffer
-    const downloadUrl = `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`
+    const downloadUrl = `https://www.googleapis.com/drive/v3/files/${encodedId}?alt=media`
     try {
       const response = await fetch(downloadUrl, {
         headers: {
@@ -326,6 +340,12 @@ export class GoogleDriveService {
       }
 
       const arrayBuffer = await response.arrayBuffer()
+      if (arrayBuffer.byteLength > MAX_DRIVE_FILE_BYTES) {
+        throw new GoogleDriveError(
+          `Ukuran berkas "${meta.name || fileName}" (${(arrayBuffer.byteLength / (1024 * 1024)).toFixed(1)} MB) melebihi batas aman pemrosesan CV (10 MB).`,
+          413
+        )
+      }
       return {
         fileId,
         fileName: meta.name || fileName,
@@ -369,9 +389,11 @@ export class GoogleDriveService {
 
     this.checkOffline(token)
 
+    const encodedId = encodeURIComponent(fileId)
+
     // If Google Docs, export directly to application/pdf
     if (mimeType === 'application/vnd.google-apps.document') {
-      const exportUrl = `https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=application/pdf`
+      const exportUrl = `https://www.googleapis.com/drive/v3/files/${encodedId}/export?mimeType=application/pdf`
       try {
         const response = await fetch(exportUrl, {
           headers: {
@@ -401,7 +423,7 @@ export class GoogleDriveService {
     }
 
     // Default binary file download (e.g. PDF)
-    const downloadUrl = `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`
+    const downloadUrl = `https://www.googleapis.com/drive/v3/files/${encodedId}?alt=media`
     try {
       const response = await fetch(downloadUrl, {
         headers: {

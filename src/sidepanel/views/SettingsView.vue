@@ -21,8 +21,9 @@ import {
   LayoutDashboard,
   Info,
 } from 'lucide-vue-next'
-import { useAppSettings, useGoogleAuth, useSession } from '@/composables/useStorageState'
+import { useAppSettings, useGoogleAuth, useSession, useCVProfile, useCurrentJob } from '@/composables/useStorageState'
 import { useApplicationTracker } from '@/composables/useApplicationTracker'
+import { resetAllEmailGeneratorState } from '@/composables/useEmailGenerator'
 import { storageService } from '@/services/storage'
 import { GoogleAuthService } from '@/services/googleAuth'
 import { GeminiClientService } from '@/services/geminiClient'
@@ -32,6 +33,8 @@ import type { ConnectionValidationResult, GeminiModelInfo } from '@/types/analys
 const { settings, updateSettings, resetSettings } = useAppSettings()
 const { login, logout } = useGoogleAuth()
 const { isDemo, endDemoSession } = useSession()
+const { clearCVProfile } = useCVProfile()
+const { clearCurrentJob } = useCurrentJob()
 const {
   syncState,
   isSyncing: isSyncingDashboard,
@@ -271,9 +274,19 @@ const handleClearAllStorage = async () => {
       'PERINGATAN: Apakah Anda yakin ingin mereset seluruh data lokal (CV, pengaturan, riwayat)? Tindakan ini tidak dapat dibatalkan.'
     )
   ) {
+    try {
+      await GoogleAuthService.logout()
+    } catch {
+      // Continue clearing local storage even if remote revoke fails offline
+    }
     await storageService.clear()
+    await clearCVProfile()
+    await clearCurrentJob()
+    resetAllEmailGeneratorState()
     await resetSettings()
     inputApiKey.value = ''
+    inputGoogleClientId.value = ''
+    keyValidationResult.value = null
     saveSuccess.value = 'Penyimpanan lokal berhasil dibersihkan.'
     setTimeout(() => (saveSuccess.value = null), 3000)
   }
@@ -301,6 +314,7 @@ const handleClearAllStorage = async () => {
         <a
           href="https://aistudio.google.com/app/apikey"
           target="_blank"
+          rel="noopener noreferrer"
           class="flex items-center space-x-1 text-[11px] text-indigo-600 hover:underline dark:text-indigo-400"
         >
           <span>Dapatkan Key</span>
@@ -487,7 +501,7 @@ const handleClearAllStorage = async () => {
 
       <!-- If Connected: Show User Info & Disconnect -->
       <div v-else-if="settings.googleAuthStatus === 'connected'" class="space-y-3">
-        <div class="flex items-center space-x-3 rounded-lg bg-gray-50 p-2.5 dark:bg-gray-750">
+        <div class="flex items-center space-x-3 rounded-lg border border-gray-100 bg-gray-50 p-2.5 dark:border-gray-700/70 dark:bg-gray-900/60">
           <img
             v-if="settings.googleUserAvatar"
             :src="settings.googleUserAvatar"
@@ -557,7 +571,7 @@ const handleClearAllStorage = async () => {
         </div>
 
         <!-- Authorized Redirect URI Box with Copy Button -->
-        <div class="rounded-lg bg-gray-50 dark:bg-gray-750 p-2.5 space-y-1.5 text-[11px]">
+        <div class="rounded-lg border border-gray-100 bg-gray-50 dark:border-gray-700/70 dark:bg-gray-900/60 p-2.5 space-y-1.5 text-[11px]">
           <div class="flex items-center justify-between text-gray-700 dark:text-gray-300 font-medium">
             <span>Authorized Redirect URI Google:</span>
             <button
@@ -665,7 +679,7 @@ const handleClearAllStorage = async () => {
         </span>
       </div>
 
-      <div class="rounded-lg bg-gray-50 p-2.5 text-[11px] space-y-1 dark:bg-gray-750">
+      <div class="rounded-lg border border-gray-100 bg-gray-50 p-2.5 text-[11px] space-y-1 dark:border-gray-700/70 dark:bg-gray-900/60">
         <div class="flex items-center justify-between">
           <span class="text-gray-500 dark:text-gray-400">Total Lamaran Tercatat:</span>
           <span class="font-semibold text-gray-900 dark:text-gray-100">{{ totalApplications }}</span>
@@ -740,7 +754,7 @@ const handleClearAllStorage = async () => {
             'flex items-center justify-center space-x-1.5 rounded-lg border py-2 px-1 text-xs font-medium transition-all',
             settings.theme === 'light'
               ? 'border-indigo-600 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300'
-              : 'border-gray-200 text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-750',
+              : 'border-gray-200 text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-700',
           ]"
         >
           <Sun class="h-3.5 w-3.5" />
@@ -754,7 +768,7 @@ const handleClearAllStorage = async () => {
             'flex items-center justify-center space-x-1.5 rounded-lg border py-2 px-1 text-xs font-medium transition-all',
             settings.theme === 'dark'
               ? 'border-indigo-600 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300'
-              : 'border-gray-200 text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-750',
+              : 'border-gray-200 text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-700',
           ]"
         >
           <Moon class="h-3.5 w-3.5" />
@@ -768,7 +782,7 @@ const handleClearAllStorage = async () => {
             'flex items-center justify-center space-x-1.5 rounded-lg border py-2 px-1 text-xs font-medium transition-all',
             settings.theme === 'system'
               ? 'border-indigo-600 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300'
-              : 'border-gray-200 text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-750',
+              : 'border-gray-200 text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-700',
           ]"
         >
           <Laptop class="h-3.5 w-3.5" />

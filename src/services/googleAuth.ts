@@ -4,7 +4,7 @@
  * user profile retrieval, revocation, and demo mode support.
  */
 
-import { storageService, STORAGE_KEYS } from './storage'
+import { storageService, STORAGE_KEYS, SESSION_STORAGE_KEYS } from './storage'
 import { DEFAULT_SETTINGS, type AppSettings, type GoogleAuthStatus } from '@/types/settings'
 
 export interface GoogleUserProfile {
@@ -17,6 +17,48 @@ export interface GoogleUserProfile {
 export interface AuthResult {
   token: string
   profile: GoogleUserProfile
+}
+
+interface StoredGoogleAuthSession {
+  token: string
+  expiresAt: number
+  source: 'web_auth_flow' | 'get_auth_token'
+}
+
+export class GoogleAuthError extends Error {
+  public status?: number
+  public isAuthError: boolean
+  public isOfflineError: boolean
+
+  constructor(message: string, options?: { status?: number; isAuthError?: boolean; isOfflineError?: boolean }) {
+    super(message)
+    this.name = 'GoogleAuthError'
+    this.status = options?.status
+    this.isAuthError = Boolean(options?.isAuthError || options?.status === 401)
+    this.isOfflineError = Boolean(options?.isOfflineError)
+  }
+}
+
+// Default TTL (50 minutes) for OAuth tokens when Google does not provide expires_in (e.g. getAuthToken)
+const DEFAULT_TOKEN_TTL_MS = 50 * 60 * 1000
+// Small clock-skew buffer so tokens refresh slightly before actual expiration
+const TOKEN_EXPIRY_BUFFER_MS = 60 * 1000
+
+const GOOGLE_OAUTH_SCOPES = [
+  'https://www.googleapis.com/auth/drive.readonly',
+  'https://www.googleapis.com/auth/drive.appdata',
+  'https://www.googleapis.com/auth/userinfo.email',
+  'https://www.googleapis.com/auth/userinfo.profile',
+  'https://www.googleapis.com/auth/gmail.compose',
+].join(' ')
+
+function generateCsprngStateToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(24)
+    crypto.getRandomValues(bytes)
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  }
+  throw new Error('Web Crypto API (crypto.getRandomValues) tidak tersedia untuk menghasilkan state OAuth yang aman.')
 }
 
 export class GoogleAuthService {
@@ -34,6 +76,41 @@ export class GoogleAuthService {
   }
 
   /**
+   * Read the ephemeral session token (migrating and scrubbing any legacy plaintext token from local storage)
+   */
+  private static async readSessionToken(settings: AppSettings): Promise<StoredGoogleAuthSession | null> {
+    const session = await storageService.getSession<StoredGoogleAuthSession | null>(
+      SESSION_STORAGE_KEYS.GOOGLE_AUTH_SESSION,
+      null
+    )
+
+    // Migrate & scrub legacy token previously stored in chrome.storage.local
+    if (settings.googleAccessToken) {
+      const legacyToken = settings.googleAccessToken
+      const legacyExpiresAt =
+        settings.googleTokenExpiresAt || Date.now() + DEFAULT_TOKEN_TTL_MS
+
+      await storageService.set(STORAGE_KEYS.SETTINGS, {
+        ...DEFAULT_SETTINGS,
+        ...settings,
+        googleAccessToken: '',
+      })
+
+      if (!session?.token && legacyToken !== 'demo_mock_token_12345') {
+        const migrated: StoredGoogleAuthSession = {
+          token: legacyToken,
+          expiresAt: legacyExpiresAt,
+          source: 'web_auth_flow',
+        }
+        await storageService.setSession(SESSION_STORAGE_KEYS.GOOGLE_AUTH_SESSION, migrated)
+        return migrated
+      }
+    }
+
+    return session?.token ? session : null
+  }
+
+  /**
    * Retrieve active token or refresh silently if available
    */
   static async getValidToken(interactive = false): Promise<string | null> {
@@ -47,14 +124,28 @@ export class GoogleAuthService {
       return 'demo_mock_token_12345'
     }
 
-    // Check custom access token stored in settings (from launchWebAuthFlow)
-    if (settings.googleAccessToken) {
-      if (settings.googleTokenExpiresAt && Date.now() > settings.googleTokenExpiresAt) {
-        console.warn('[GoogleAuthService] Custom token expired, re-auth needed.')
-        await this.invalidateToken(settings.googleAccessToken)
-        return null
+    // Check ephemeral access token stored in chrome.storage.session
+    const session = await this.readSessionToken(settings)
+    if (session?.token) {
+      const isExpired = session.expiresAt > 0 && Date.now() >= session.expiresAt
+      if (isExpired) {
+        if (session.source === 'web_auth_flow') {
+          console.warn('[GoogleAuthService] Custom OAuth token expired, re-auth needed.')
+          await this.invalidateToken(session.token)
+          return null
+        }
+
+        // getAuthToken flow: drop stale cached token and attempt silent refresh below
+        if (this.isIdentityAvailable()) {
+          await new Promise<void>((resolve) => {
+            chrome.identity.removeCachedAuthToken({ token: session.token }, () => resolve())
+          }).catch(() => {})
+        }
+        await storageService.removeSession(SESSION_STORAGE_KEYS.GOOGLE_AUTH_SESSION)
+        this.cachedToken = null
       } else {
-        return settings.googleAccessToken
+        this.cachedToken = session.token
+        return session.token
       }
     }
 
@@ -83,11 +174,70 @@ export class GoogleAuthService {
 
       if (token) {
         this.cachedToken = token
+        await storageService.setSession<StoredGoogleAuthSession>(
+          SESSION_STORAGE_KEYS.GOOGLE_AUTH_SESSION,
+          {
+            token,
+            expiresAt: Date.now() + DEFAULT_TOKEN_TTL_MS,
+            source: 'get_auth_token',
+          }
+        )
       }
       return token
     } catch (error) {
       console.error('[GoogleAuthService] Error in getValidToken:', error)
       throw error
+    }
+  }
+
+  /**
+   * Execute a Google API operation with automatic single-retry silent token refresh on HTTP 401.
+   */
+  static async withTokenRefresh<T>(
+    action: (token: string) => Promise<T>,
+    contextDesc = 'operasi Google Workspace'
+  ): Promise<T> {
+    const token = await this.getValidToken(false)
+    if (!token) {
+      throw new GoogleAuthError(
+        'Sesi Google Workspace belum aktif atau telah berakhir. Silakan masuk kembali.',
+        { status: 401, isAuthError: true }
+      )
+    }
+
+    try {
+      return await action(token)
+    } catch (err: any) {
+      const isAuthErr =
+        err?.isAuthError === true ||
+        err?.status === 401 ||
+        err?.message?.includes('401') ||
+        err?.message?.includes('kedaluwarsa') ||
+        err?.message?.includes('Unauthorized')
+
+      if (isAuthErr && token !== 'demo_mock_token_12345') {
+        console.warn(`[GoogleAuthService] 401 during ${contextDesc}. Attempting silent token refresh...`)
+        const session = await storageService.getSession<StoredGoogleAuthSession | null>(
+          SESSION_STORAGE_KEYS.GOOGLE_AUTH_SESSION,
+          null
+        )
+
+        if (session?.source === 'get_auth_token' && this.isIdentityAvailable()) {
+          await new Promise<void>((resolve) => {
+            chrome.identity.removeCachedAuthToken({ token }, () => resolve())
+          }).catch(() => {})
+          await storageService.removeSession(SESSION_STORAGE_KEYS.GOOGLE_AUTH_SESSION)
+          this.cachedToken = null
+
+          const freshToken = await this.getValidToken(false)
+          if (freshToken && freshToken !== token) {
+            return await action(freshToken)
+          }
+        }
+
+        await this.invalidateToken(token)
+      }
+      throw err
     }
   }
 
@@ -105,7 +255,10 @@ export class GoogleAuthService {
     }
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      throw new Error('Koneksi offline: Tidak dapat memverifikasi profil Google saat terputus dari internet.')
+      throw new GoogleAuthError(
+        'Koneksi offline: Tidak dapat memverifikasi profil Google saat terputus dari internet.',
+        { isOfflineError: true }
+      )
     }
 
     try {
@@ -119,9 +272,15 @@ export class GoogleAuthService {
         if (response.status === 401) {
           // Token might have expired, invalidate cached token
           await this.invalidateToken(token)
-          throw new Error('Sesi Google telah kedaluwarsa. Silakan hubungkan ulang akun Anda.')
+          throw new GoogleAuthError(
+            'Sesi Google telah kedaluwarsa. Silakan hubungkan ulang akun Anda.',
+            { status: 401, isAuthError: true }
+          )
         }
-        throw new Error(`Gagal mengambil profil pengguna: ${response.statusText}`)
+        throw new GoogleAuthError(`Gagal mengambil profil pengguna: ${response.statusText}`, {
+          status: response.status,
+          isAuthError: response.status === 403,
+        })
       }
 
       const data = await response.json()
@@ -132,13 +291,19 @@ export class GoogleAuthService {
         picture: data.picture,
       }
     } catch (err: any) {
+      if (err instanceof GoogleAuthError) {
+        throw err
+      }
       if (
         (typeof navigator !== 'undefined' && !navigator.onLine) ||
         err?.name === 'TypeError' ||
         err?.message?.includes('Failed to fetch') ||
         err?.message?.includes('NetworkError')
       ) {
-        throw new Error('Koneksi internet terputus (offline). Gagal menghubungkan profil Google.')
+        throw new GoogleAuthError(
+          'Koneksi internet terputus (offline). Gagal menghubungkan profil Google.',
+          { isOfflineError: true }
+        )
       }
       throw err
     }
@@ -230,7 +395,13 @@ export class GoogleAuthService {
       const token = await this.getValidToken(true)
       if (token) {
         const profile = await this.fetchUserProfile(token)
-        await this.saveAuthSuccess(token, profile)
+        await this.saveAuthSuccess(
+          token,
+          profile,
+          undefined,
+          Date.now() + DEFAULT_TOKEN_TTL_MS,
+          'get_auth_token'
+        )
         return { token, profile }
       }
     } catch (err: any) {
@@ -298,10 +469,12 @@ export class GoogleAuthService {
     }
 
     const redirectUrl = this.getRedirectUrl()
-    const scopes = encodeURIComponent(
-      'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.send'
-    )
-    const stateToken = Math.random().toString(36).substring(2) + Date.now().toString(36)
+    const scopes = encodeURIComponent(GOOGLE_OAUTH_SCOPES)
+    const stateToken = generateCsprngStateToken()
+    // Note: Google Web Application OAuth clients require a client_secret for Authorization Code
+    // exchange, which cannot be safely embedded in a client-side browser extension.
+    // Using launchWebAuthFlow with strict CSPRNG state verification and ephemeral chrome.storage.session
+    // token storage provides cross-browser (Chrome & Edge) support without a backend server.
     const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(
       clientId
     )}&response_type=token&redirect_uri=${encodeURIComponent(
@@ -363,18 +536,22 @@ export class GoogleAuthService {
             const expiresIn = hashParams.get('expires_in') || searchParams.get('expires_in')
             const returnedState = hashParams.get('state') || searchParams.get('state')
 
-            if (returnedState && returnedState !== stateToken) {
-              return reject(new Error('Validasi OAuth gagal (state parameter tidak cocok).'))
+            if (!returnedState || returnedState !== stateToken) {
+              return reject(new Error('Validasi OAuth gagal (state parameter hilang atau tidak cocok).'))
             }
 
             if (!accessToken) {
               return reject(new Error('Format respons Google OAuth tidak memuat token akses.'))
             }
 
-            const expiresAt = expiresIn ? Date.now() + Number(expiresIn) * 1000 : 0
+            const expiresInSec = expiresIn ? Number(expiresIn) : 0
+            const expiresAt =
+              expiresInSec > 0
+                ? Date.now() + Math.max(expiresInSec * 1000 - TOKEN_EXPIRY_BUFFER_MS, 60_000)
+                : Date.now() + DEFAULT_TOKEN_TTL_MS
             const profile = await this.fetchUserProfile(accessToken)
 
-            await this.saveAuthSuccess(accessToken, profile, clientId, expiresAt)
+            await this.saveAuthSuccess(accessToken, profile, clientId, expiresAt, 'web_auth_flow')
             resolve({ token: accessToken, profile })
           } catch (err) {
             reject(err)
@@ -399,21 +576,32 @@ export class GoogleAuthService {
     }
     this.cachedToken = null
 
-    // Clear stored custom access token to prevent 401 loop
+    // Clear ephemeral session token
+    try {
+      const session = await storageService.getSession<StoredGoogleAuthSession | null>(
+        SESSION_STORAGE_KEYS.GOOGLE_AUTH_SESSION,
+        null
+      )
+      if (!token || !session || session.token === token) {
+        await storageService.removeSession(SESSION_STORAGE_KEYS.GOOGLE_AUTH_SESSION)
+      }
+    } catch (err) {
+      console.warn('[GoogleAuthService] Failed to clear session token:', err)
+    }
+
+    // Clear auth status and any legacy local token to prevent 401 loop
     try {
       const settings = await storageService.get<AppSettings>(
         STORAGE_KEYS.SETTINGS,
         { ...DEFAULT_SETTINGS }
       )
-      if (settings.googleAccessToken === token || !token) {
-        await storageService.set(STORAGE_KEYS.SETTINGS, {
-          ...DEFAULT_SETTINGS,
-          ...settings,
-          googleAuthStatus: 'disconnected',
-          googleAccessToken: '',
-          googleTokenExpiresAt: 0,
-        })
-      }
+      await storageService.set(STORAGE_KEYS.SETTINGS, {
+        ...DEFAULT_SETTINGS,
+        ...settings,
+        googleAuthStatus: 'disconnected',
+        googleAccessToken: '',
+        googleTokenExpiresAt: 0,
+      })
     } catch (err) {
       console.warn('[GoogleAuthService] Failed to clear token from storage:', err)
     }
@@ -427,20 +615,28 @@ export class GoogleAuthService {
       STORAGE_KEYS.SETTINGS,
       {} as AppSettings
     )
+    const session = await storageService.getSession<StoredGoogleAuthSession | null>(
+      SESSION_STORAGE_KEYS.GOOGLE_AUTH_SESSION,
+      null
+    )
 
-    const token = this.cachedToken || settings.googleAccessToken
+    const token = this.cachedToken || session?.token || settings.googleAccessToken
 
     if (token && token !== 'demo_mock_token_12345') {
       try {
-        // Revoke token remotely
-        await fetch(`https://oauth2.googleapis.com/revoke?token=${token}`, {
+        // Revoke token remotely via POST body (never expose token in URL query string)
+        await fetch('https://oauth2.googleapis.com/revoke', {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ token }).toString(),
         }).catch(() => {})
       } catch {
         // Non-fatal if offline
       }
       await this.invalidateToken(token)
+    } else {
+      await storageService.removeSession(SESSION_STORAGE_KEYS.GOOGLE_AUTH_SESSION)
+      this.cachedToken = null
     }
 
     // Reset settings state
@@ -456,11 +652,13 @@ export class GoogleAuthService {
   }
 
   /**
-   * Verify current connection status and refresh user state if connected
+   * Verify current connection status and refresh user state if connected.
+   * Preserves local session when offline or experiencing transient network errors (BUG-01).
    */
   static async checkAuthStatus(): Promise<{
     status: GoogleAuthStatus
     profile?: GoogleUserProfile
+    offline?: boolean
   }> {
     const settings = await storageService.get<AppSettings>(
       STORAGE_KEYS.SETTINGS,
@@ -479,6 +677,23 @@ export class GoogleAuthService {
       }
     }
 
+    // Offline guard: do NOT clear token or force logout while offline
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (settings.googleAuthStatus === 'connected') {
+        return {
+          status: 'connected',
+          offline: true,
+          profile: {
+            id: 'offline_cached_user',
+            email: settings.googleUserEmail || '',
+            name: settings.googleUserName || settings.googleUserEmail || 'Akun Google',
+            picture: settings.googleUserAvatar,
+          },
+        }
+      }
+      return { status: 'disconnected', offline: true }
+    }
+
     try {
       const token = await this.getValidToken(false)
       if (!token) {
@@ -494,9 +709,40 @@ export class GoogleAuthService {
       }
 
       const profile = await this.fetchUserProfile(token)
-      await this.saveAuthSuccess(token, profile)
+      const session = await storageService.getSession<StoredGoogleAuthSession | null>(
+        SESSION_STORAGE_KEYS.GOOGLE_AUTH_SESSION,
+        null
+      )
+      await this.saveAuthSuccess(
+        token,
+        profile,
+        undefined,
+        session?.expiresAt || settings.googleTokenExpiresAt || Date.now() + DEFAULT_TOKEN_TTL_MS,
+        session?.source || 'get_auth_token'
+      )
       return { status: 'connected', profile }
-    } catch {
+    } catch (err: any) {
+      const isOfflineOrTransient =
+        (err instanceof GoogleAuthError && (err.isOfflineError || (!err.isAuthError && (err.status || 0) >= 500))) ||
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        err?.name === 'TypeError' ||
+        err?.message?.includes('Failed to fetch') ||
+        err?.message?.includes('NetworkError') ||
+        err?.message?.includes('offline')
+
+      if (isOfflineOrTransient && settings.googleAuthStatus === 'connected') {
+        return {
+          status: 'connected',
+          offline: true,
+          profile: {
+            id: 'offline_cached_user',
+            email: settings.googleUserEmail || '',
+            name: settings.googleUserName || settings.googleUserEmail || 'Akun Google',
+            picture: settings.googleUserAvatar,
+          },
+        }
+      }
+
       if (settings.googleAuthStatus === 'connected') {
         await storageService.set(STORAGE_KEYS.SETTINGS, {
           ...settings,
@@ -510,18 +756,36 @@ export class GoogleAuthService {
   }
 
   /**
-   * Persist successful authentication state to storage
+   * Persist successful authentication state: profile & expiry metadata in local settings,
+   * sensitive OAuth access token strictly in ephemeral chrome.storage.session.
    */
   private static async saveAuthSuccess(
     token: string,
     profile: GoogleUserProfile,
     clientId?: string,
-    expiresAt?: number
+    expiresAt?: number,
+    source: 'web_auth_flow' | 'get_auth_token' = 'web_auth_flow'
   ): Promise<void> {
     const current = await storageService.get<AppSettings>(
       STORAGE_KEYS.SETTINGS,
       { ...DEFAULT_SETTINGS }
     )
+
+    const effectiveExpiresAt =
+      token === 'demo_mock_token_12345'
+        ? 0
+        : expiresAt || current.googleTokenExpiresAt || Date.now() + DEFAULT_TOKEN_TTL_MS
+
+    if (token && token !== 'demo_mock_token_12345') {
+      await storageService.setSession<StoredGoogleAuthSession>(
+        SESSION_STORAGE_KEYS.GOOGLE_AUTH_SESSION,
+        {
+          token,
+          expiresAt: effectiveExpiresAt,
+          source,
+        }
+      )
+    }
 
     const updated: AppSettings = {
       ...DEFAULT_SETTINGS,
@@ -530,8 +794,8 @@ export class GoogleAuthService {
       googleUserEmail: profile.email,
       googleUserName: profile.name,
       googleUserAvatar: profile.picture,
-      googleAccessToken: token,
-      googleTokenExpiresAt: expiresAt || current.googleTokenExpiresAt,
+      googleAccessToken: '', // Never persist real OAuth access token in chrome.storage.local
+      googleTokenExpiresAt: effectiveExpiresAt,
     }
 
     if (clientId) {

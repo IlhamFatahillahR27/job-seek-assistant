@@ -183,7 +183,7 @@ export function useTheme() {
   }
 
   return {
-    theme: ref(() => settingsState.value.theme),
+    theme: computed(() => settingsState.value.theme),
     toggleTheme,
     applyThemeClass,
   }
@@ -216,7 +216,7 @@ export function useGoogleAuth() {
         googleUserEmail: result.profile.email,
         googleUserName: result.profile.name,
         googleUserAvatar: result.profile.picture,
-        googleAccessToken: result.token,
+        googleAccessToken: '',
       })
       useSession().clearSessionNotice()
       return result
@@ -396,13 +396,10 @@ export function useDriveCV() {
     try {
       const { GoogleAuthService } = await import('@/services/googleAuth')
       const { GoogleDriveService } = await import('@/services/googleDrive')
-      const token = await GoogleAuthService.getValidToken(false)
-      if (!token) {
-        await useSession().handleSessionExpired('Sesi Google telah berakhir. Silakan masuk kembali untuk mengakses Google Drive.')
-        throw new Error('Sesi Google telah berakhir. Silakan masuk kembali.')
-      }
-
-      const files = await GoogleDriveService.listFiles(token, query)
+      const files = await GoogleAuthService.withTokenRefresh(
+        (token) => GoogleDriveService.listFiles(token, query),
+        'memuat berkas Google Drive'
+      )
       driveFiles.value = files
       return files
     } catch (err: any) {
@@ -430,17 +427,10 @@ export function useDriveCV() {
       const { GoogleDriveService } = await import('@/services/googleDrive')
       const { CVParserService } = await import('@/services/cvParser')
 
-      const token = await GoogleAuthService.getValidToken(false)
-      if (!token) {
-        await useSession().handleSessionExpired('Sesi Google telah berakhir. Silakan masuk kembali untuk mengunduh CV.')
-        throw new Error('Sesi Google telah berakhir. Silakan masuk kembali.')
-      }
-
-      const downloaded = await GoogleDriveService.downloadFileContent(
-        token,
-        file.id,
-        file.mimeType,
-        file.name
+      const downloaded = await GoogleAuthService.withTokenRefresh(
+        (token) =>
+          GoogleDriveService.downloadFileContent(token, file.id, file.mimeType, file.name),
+        'mengunduh berkas CV Google Drive'
       )
 
       let rawText = ''
@@ -498,16 +488,10 @@ export function useDriveCV() {
       const { GoogleAuthService } = await import('@/services/googleAuth')
       const { CVSyncService } = await import('@/services/cvSync')
 
-      const token = await GoogleAuthService.getValidToken(false)
-      if (!token) {
-        await useSession().handleSessionExpired('Sesi Google telah berakhir. Silakan masuk kembali untuk menyinkronkan CV.')
-        return {
-          status: 'error' as const,
-          message: 'Sesi Google telah berakhir. Mengarahkan ke menu awal...',
-        }
-      }
-
-      const result = await CVSyncService.syncWithDrive(token, cvProfile.value)
+      const result = await GoogleAuthService.withTokenRefresh(
+        (token) => CVSyncService.syncWithDrive(token, cvProfile.value!),
+        'sinkronisasi CV Google Drive'
+      )
       if (result.updatedProfile) {
         cvProfileState.value = result.updatedProfile
       }

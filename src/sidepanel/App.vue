@@ -62,24 +62,18 @@ watch(isOnline, async (online, prevOnline) => {
 onMounted(async () => {
   await initializeStorageState()
 
-  // Validate session expiration on startup
-  if (settings.value.googleAuthStatus === 'connected' && !isDemo.value) {
-    if (settings.value.googleTokenExpiresAt && Date.now() > settings.value.googleTokenExpiresAt) {
-      await handleSessionExpired(
-        'Sesi login Google telah berakhir. Silakan masuk kembali untuk melanjutkan akses fitur.'
-      )
-    } else {
-      try {
-        const { GoogleAuthService } = await import('@/services/googleAuth')
-        const statusRes = await GoogleAuthService.checkAuthStatus()
-        if (statusRes.status === 'disconnected') {
-          await handleSessionExpired(
-            'Sesi login Google telah berakhir. Silakan masuk kembali untuk melanjutkan akses fitur.'
-          )
-        }
-      } catch {
-        // Non-fatal if offline
+  // Validate session expiration on startup (skip disconnecting when offline - BUG-01)
+  if (settings.value.googleAuthStatus === 'connected' && !isDemo.value && isOnline.value) {
+    try {
+      const { GoogleAuthService } = await import('@/services/googleAuth')
+      const statusRes = await GoogleAuthService.checkAuthStatus()
+      if (statusRes.status === 'disconnected' && !statusRes.offline) {
+        await handleSessionExpired(
+          'Sesi login Google telah berakhir. Silakan masuk kembali untuk melanjutkan akses fitur.'
+        )
       }
+    } catch {
+      // Non-fatal if offline or transient network error
     }
   }
 

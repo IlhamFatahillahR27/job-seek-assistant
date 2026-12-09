@@ -768,7 +768,7 @@ const getPlatformBadge = (platform?: string) => {
       </div>
 
       <!-- Prerequisite Status Checklist -->
-      <div class="rounded-lg bg-gray-50 dark:bg-gray-750 p-2.5 space-y-2 text-[11px]">
+      <div class="rounded-lg border border-gray-100 bg-gray-50 dark:border-gray-700/70 dark:bg-gray-900/60 p-2.5 space-y-2 text-[11px]">
         <div class="flex items-center justify-between">
           <div class="flex items-center space-x-1.5">
             <CheckCircle v-if="cvProfile" class="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />

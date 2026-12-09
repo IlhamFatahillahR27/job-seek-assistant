@@ -684,79 +684,82 @@ export class ApplicationSyncService {
       const mergedByYear = new Map<number, JobApplicationRecord[]>()
       const nowIso = new Date().toISOString()
 
-      // Upsert each affected yearly file with Last-Write-Wins merge
-      for (const [year, localYearRecords] of recordsByYear.entries()) {
-        const fileName = getYearFilename(year)
-        const existingFile = await DriveAppDataService.findFile(token, fileName)
+      const rebuiltIndex = await GoogleAuthService.withTokenRefresh(async (activeToken) => {
+        // Upsert each affected yearly file with Last-Write-Wins merge
+        for (const [year, localYearRecords] of recordsByYear.entries()) {
+          const fileName = getYearFilename(year)
+          const existingFile = await DriveAppDataService.findFile(activeToken, fileName)
 
-        if (existingFile) {
-          const remoteYearFile = await DriveAppDataService.readJson<ApplicationsYearFile>(
-            token,
-            existingFile.id
-          )
-          const merged = this.mergeRecords(localYearRecords, remoteYearFile?.records || [])
-          const updatedFile: ApplicationsYearFile = {
-            schemaVersion: 1,
-            year,
-            updatedAt: nowIso,
-            records: merged,
-          }
-          await DriveAppDataService.updateJson(token, existingFile.id, updatedFile)
-          mergedByYear.set(year, merged)
-        } else {
-          const merged = this.mergeRecords(localYearRecords, [])
-          const newFile: ApplicationsYearFile = {
-            schemaVersion: 1,
-            year,
-            updatedAt: nowIso,
-            records: merged,
-          }
-          await DriveAppDataService.createJson(token, fileName, newFile)
-          mergedByYear.set(year, merged)
-        }
-      }
-
-      // Read existing summary index to discover any other untouched years so multi-year summary remains 100% accurate
-      const summaryMeta = await DriveAppDataService.findFile(token, SUMMARY_INDEX_FILENAME)
-      let otherYears: number[] = []
-      if (summaryMeta) {
-        try {
-          const remoteIndex = await DriveAppDataService.readJson<ApplicationSummaryIndex>(
-            token,
-            summaryMeta.id
-          )
-          otherYears = (remoteIndex?.years || []).filter((y) => !mergedByYear.has(y))
-        } catch {
-          otherYears = []
-        }
-      }
-
-      const allRecords: JobApplicationRecord[] = []
-      mergedByYear.forEach((recs) => allRecords.push(...recs))
-
-      for (const otherYear of otherYears) {
-        try {
-          const otherMeta = await DriveAppDataService.findFile(token, getYearFilename(otherYear))
-          if (otherMeta) {
-            const otherFile = await DriveAppDataService.readJson<ApplicationsYearFile>(
-              token,
-              otherMeta.id
+          if (existingFile) {
+            const remoteYearFile = await DriveAppDataService.readJson<ApplicationsYearFile>(
+              activeToken,
+              existingFile.id
             )
-            if (Array.isArray(otherFile?.records)) {
-              allRecords.push(...otherFile.records)
+            const merged = this.mergeRecords(localYearRecords, remoteYearFile?.records || [])
+            const updatedFile: ApplicationsYearFile = {
+              schemaVersion: 1,
+              year,
+              updatedAt: nowIso,
+              records: merged,
             }
+            await DriveAppDataService.updateJson(activeToken, existingFile.id, updatedFile)
+            mergedByYear.set(year, merged)
+          } else {
+            const merged = this.mergeRecords(localYearRecords, [])
+            const newFile: ApplicationsYearFile = {
+              schemaVersion: 1,
+              year,
+              updatedAt: nowIso,
+              records: merged,
+            }
+            await DriveAppDataService.createJson(activeToken, fileName, newFile)
+            mergedByYear.set(year, merged)
           }
-        } catch {
-          // Non-fatal if an archival year file is missing
         }
-      }
 
-      const rebuiltIndex = this.rebuildSummaryIndex(allRecords, nowIso)
-      if (summaryMeta) {
-        await DriveAppDataService.updateJson(token, summaryMeta.id, rebuiltIndex)
-      } else {
-        await DriveAppDataService.createJson(token, SUMMARY_INDEX_FILENAME, rebuiltIndex)
-      }
+        // Read existing summary index to discover any other untouched years so multi-year summary remains 100% accurate
+        const summaryMeta = await DriveAppDataService.findFile(activeToken, SUMMARY_INDEX_FILENAME)
+        let otherYears: number[] = []
+        if (summaryMeta) {
+          try {
+            const remoteIndex = await DriveAppDataService.readJson<ApplicationSummaryIndex>(
+              activeToken,
+              summaryMeta.id
+            )
+            otherYears = (remoteIndex?.years || []).filter((y) => !mergedByYear.has(y))
+          } catch {
+            otherYears = []
+          }
+        }
+
+        const allRecords: JobApplicationRecord[] = []
+        mergedByYear.forEach((recs) => allRecords.push(...recs))
+
+        for (const otherYear of otherYears) {
+          try {
+            const otherMeta = await DriveAppDataService.findFile(activeToken, getYearFilename(otherYear))
+            if (otherMeta) {
+              const otherFile = await DriveAppDataService.readJson<ApplicationsYearFile>(
+                activeToken,
+                otherMeta.id
+              )
+              if (Array.isArray(otherFile?.records)) {
+                allRecords.push(...otherFile.records)
+              }
+            }
+          } catch {
+            // Non-fatal if an archival year file is missing
+          }
+        }
+
+        const nextSummary = this.rebuildSummaryIndex(allRecords, nowIso)
+        if (summaryMeta) {
+          await DriveAppDataService.updateJson(activeToken, summaryMeta.id, nextSummary)
+        } else {
+          await DriveAppDataService.createJson(activeToken, SUMMARY_INDEX_FILENAME, nextSummary)
+        }
+        return nextSummary
+      }, 'sinkronisasi antrean lamaran')
 
       // Remove synced records from latest queue (preserving any new items added during upload)
       const syncedIds = new Set(queue.map((item) => item.record.id))
@@ -792,6 +795,8 @@ export class ApplicationSyncService {
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : 'Gagal menyinkronkan ke Google Drive.'
       const isDriveErr = err instanceof DriveAppDataError
+      // Re-read latest queue so items marked Applied while upload was in-flight are NEVER dropped (BUG-04)
+      const latestQueue = await this.getSyncQueue()
 
       if (isDriveErr && err.isInsufficientPermissions) {
         await storageService.set<ApplicationSyncState>(STORAGE_KEYS.APPLIED_LAST_SYNC, {
@@ -799,11 +804,11 @@ export class ApplicationSyncService {
           status: 'needs_reauth',
           lastError: errorMsg,
           needsReconsent: true,
-          pendingCount: queue.length,
+          pendingCount: latestQueue.length,
         })
         return {
           syncedCount: 0,
-          remainingCount: queue.length,
+          remainingCount: latestQueue.length,
           status: 'needs_reauth',
           needsReconsent: true,
           error: errorMsg,
@@ -816,11 +821,11 @@ export class ApplicationSyncService {
           status: 'needs_reauth',
           lastError: errorMsg,
           needsReconsent: false,
-          pendingCount: queue.length,
+          pendingCount: latestQueue.length,
         })
         return {
           syncedCount: 0,
-          remainingCount: queue.length,
+          remainingCount: latestQueue.length,
           status: 'needs_reauth',
           needsReconsent: false,
           error: errorMsg,
@@ -833,23 +838,28 @@ export class ApplicationSyncService {
           status: 'offline',
           lastError: errorMsg,
           needsReconsent: false,
-          pendingCount: queue.length,
+          pendingCount: latestQueue.length,
         })
         return {
           syncedCount: 0,
-          remainingCount: queue.length,
+          remainingCount: latestQueue.length,
           status: 'offline',
           needsReconsent: false,
           error: errorMsg,
         }
       }
 
-      // Increment retry counter on pending items for diagnostics
-      const updatedQueue = queue.map((item) => ({
-        ...item,
-        retryCount: (item.retryCount || 0) + 1,
-        lastError: errorMsg,
-      }))
+      // Increment retry counter only on items that were part of the failed batch, preserving new mid-flight items
+      const failedIds = new Set(queue.map((item) => item.record.id))
+      const updatedQueue = latestQueue.map((item) =>
+        failedIds.has(item.record.id)
+          ? {
+              ...item,
+              retryCount: (item.retryCount || 0) + 1,
+              lastError: errorMsg,
+            }
+          : item
+      )
       await Promise.all([
         storageService.set(STORAGE_KEYS.APPLIED_SYNC_QUEUE, updatedQueue),
         storageService.set<ApplicationSyncState>(STORAGE_KEYS.APPLIED_LAST_SYNC, {
@@ -902,31 +912,29 @@ export class ApplicationSyncService {
     }
 
     try {
-      const summaryMeta = await DriveAppDataService.findFile(token, SUMMARY_INDEX_FILENAME)
       const nowIso = new Date().toISOString()
+      const nextIndex = await GoogleAuthService.withTokenRefresh(async (activeToken) => {
+        const summaryMeta = await DriveAppDataService.findFile(activeToken, SUMMARY_INDEX_FILENAME)
 
-      let nextIndex: ApplicationSummaryIndex
-      if (summaryMeta) {
-        const remoteIndex = await DriveAppDataService.readJson<ApplicationSummaryIndex>(
-          token,
-          summaryMeta.id
-        )
-        nextIndex =
-          queue.length > 0
+        if (summaryMeta) {
+          const remoteIndex = await DriveAppDataService.readJson<ApplicationSummaryIndex>(
+            activeToken,
+            summaryMeta.id
+          )
+          return queue.length > 0
             ? this.overlayRecordsOntoIndex(
                 remoteIndex,
                 queue.map((q) => q.record)
               )
             : remoteIndex
-      } else {
-        nextIndex =
-          queue.length > 0
-            ? this.overlayRecordsOntoIndex(
-                this.createEmptySummaryIndex(nowIso),
-                queue.map((q) => q.record)
-              )
-            : this.createEmptySummaryIndex(nowIso)
-      }
+        }
+        return queue.length > 0
+          ? this.overlayRecordsOntoIndex(
+              this.createEmptySummaryIndex(nowIso),
+              queue.map((q) => q.record)
+            )
+          : this.createEmptySummaryIndex(nowIso)
+      }, 'menarik indeks lamaran')
 
       await Promise.all([
         storageService.set(STORAGE_KEYS.APPLIED_INDEX_CACHE, nextIndex),

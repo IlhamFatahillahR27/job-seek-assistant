@@ -41,6 +41,28 @@ const dispatchResultState = ref<EmailDispatchResult | null>(null)
 const dispatchErrorState = ref<string | null>(null)
 const dispatchHistoryState = ref<EmailDispatchHistoryItem[]>([])
 const generalErrorState = ref<string | null>(null)
+const generatedForJobKeyState = ref<string | null>(null)
+
+function getJobFingerprint(job: { id?: string; url?: string; title?: string; company?: string } | null | undefined): string | null {
+  if (!job) return null
+  return `${job.id || ''}::${(job.url || '').trim().toLowerCase()}::${(job.title || '').trim().toLowerCase()}::${(job.company || '').trim().toLowerCase()}`
+}
+
+let lastTrackedJobKey: string | null = null
+
+export function resetAllEmailGeneratorState(): void {
+  templatesState.value = []
+  subjectState.value = ''
+  bodyState.value = ''
+  recipientEmailState.value = ''
+  refinementFeedbackState.value = ''
+  changesSummaryState.value = null
+  dispatchResultState.value = null
+  dispatchErrorState.value = null
+  generalErrorState.value = null
+  generatedForJobKeyState.value = null
+  lastTrackedJobKey = null
+}
 
 export function useEmailGenerator() {
   const { settings, updateSettings } = useAppSettings()
@@ -61,21 +83,45 @@ export function useEmailGenerator() {
     )
   })
 
-  // Track current job ID to reset or update recipient email cleanly when job changes
-  let lastTrackedJobId = currentJob.value?.id
-
+  // Track current job identity to reset stale templates/subject/body when switching jobs (BUG-02)
   watch(
     () => currentJob.value,
     (newJob) => {
-      if (!newJob) {
-        recipientEmailState.value = ''
-        lastTrackedJobId = undefined
+      const nextKey = getJobFingerprint(newJob)
+      if (!newJob || !nextKey) {
+        if (lastTrackedJobKey !== null) {
+          templatesState.value = []
+          subjectState.value = ''
+          bodyState.value = ''
+          recipientEmailState.value = ''
+          changesSummaryState.value = null
+          refinementFeedbackState.value = ''
+          dispatchResultState.value = null
+          dispatchErrorState.value = null
+          generalErrorState.value = null
+          generatedForJobKeyState.value = null
+          lastTrackedJobKey = null
+        } else {
+          recipientEmailState.value = ''
+        }
         return
       }
 
-      // If switching to a different job, update recipient email to new job's recruiter email (or clear if none)
-      if (newJob.id !== lastTrackedJobId) {
-        lastTrackedJobId = newJob.id
+      // If switching to a different job, reset previous job's draft completely to prevent cross-company mistakes
+      if (nextKey !== lastTrackedJobKey) {
+        const hadPreviousJob = lastTrackedJobKey !== null
+        lastTrackedJobKey = nextKey
+        if (hadPreviousJob || (generatedForJobKeyState.value && generatedForJobKeyState.value !== nextKey)) {
+          templatesState.value = []
+          subjectState.value = ''
+          bodyState.value = ''
+          changesSummaryState.value = null
+          refinementFeedbackState.value = ''
+          dispatchResultState.value = null
+          dispatchErrorState.value = null
+          generalErrorState.value = null
+          generatedForJobKeyState.value = null
+        }
         recipientEmailState.value = newJob.recruiterEmail?.trim() || ''
       } else if (newJob.recruiterEmail && !recipientEmailState.value) {
         recipientEmailState.value = newJob.recruiterEmail.trim()
@@ -153,7 +199,12 @@ export function useEmailGenerator() {
       throw new Error(err)
     }
 
-    if (templatesState.value.length > 0 && !forceRefresh) {
+    const currentJobKey = getJobFingerprint(currentJob.value)
+    if (
+      templatesState.value.length > 0 &&
+      !forceRefresh &&
+      generatedForJobKeyState.value === currentJobKey
+    ) {
       return templatesState.value
     }
 
@@ -174,6 +225,7 @@ export function useEmailGenerator() {
       })
 
       templatesState.value = generated
+      generatedForJobKeyState.value = currentJobKey
 
       // Auto-select formal or current tone
       const initialTone = generated.find((t) => t.id === activeToneState.value) || generated[0]
@@ -380,6 +432,7 @@ export function useEmailGenerator() {
     saveDraft,
     sendDirectly,
     resetDraft,
+    resetAllEmailState: resetAllEmailGeneratorState,
     insertDriveLink,
     loadHistory,
     initEmailState,

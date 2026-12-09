@@ -145,13 +145,7 @@ export function sanitizePromptInjection(text: string): string {
   if (!text) return ''
 
   // 1. Disarm XML / markdown tags that might collide with prompt context boundaries
-  let sanitized = text
-    .replace(/<\/?job_posting[^>]*>/gi, '[job_posting_tag]')
-    .replace(/<\/?candidate_cv[^>]*>/gi, '[candidate_cv_tag]')
-    .replace(/<\/?user_feedback[^>]*>/gi, '[user_feedback_tag]')
-    .replace(/<\/?current_draft[^>]*>/gi, '[current_draft_tag]')
-    .replace(/<\/?target_language[^>]*>/gi, '[target_language_tag]')
-    .replace(/<\/?system_instruction[^>]*>/gi, '[system_instruction_tag]')
+  let sanitized = escapePromptXmlTags(text)
 
   // 2. Neutralize instruction injection phrases
   for (const pattern of PROMPT_INJECTION_PATTERNS) {
@@ -159,6 +153,114 @@ export function sanitizePromptInjection(text: string): string {
   }
 
   return sanitized
+}
+
+/**
+ * Neutralize XML delimiter tags used in LLM prompt templates so untrusted input
+ * cannot break out of its enclosing context tag.
+ */
+export function escapePromptXmlTags(text: string): string {
+  if (!text) return ''
+
+  return text
+    .replace(/<\/?job_posting[^>]*>/gi, '[job_posting_tag]')
+    .replace(/<\/?candidate_cv[^>]*>/gi, '[candidate_cv_tag]')
+    .replace(/<\/?user_feedback[^>]*>/gi, '[user_feedback_tag]')
+    .replace(/<\/?current_draft[^>]*>/gi, '[current_draft_tag]')
+    .replace(/<\/?target_language[^>]*>/gi, '[target_language_tag]')
+    .replace(/<\/?system_instruction[^>]*>/gi, '[system_instruction_tag]')
+    .replace(/<\/?webpage_content[^>]*>/gi, '[webpage_content_tag]')
+    .replace(/<\/?webpage_url[^>]*>/gi, '[webpage_url_tag]')
+    .replace(/<\/?webpage_title[^>]*>/gi, '[webpage_title_tag]')
+}
+
+const ALLOWED_POSTER_IMAGE_HOSTS: RegExp[] = [
+  /(^|\.)cdninstagram\.com$/i,
+  /(^|\.)fbcdn\.net$/i,
+  /(^|\.)instagram\.com$/i,
+]
+
+const MAX_INLINE_DATA_IMAGE_CHARS = 7 * 1024 * 1024 // ~5 MB binary in base64
+
+/**
+ * Validate poster image URLs before fetching from extension context (prevents SSRF / arbitrary fetch).
+ * Only permits HTTPS URLs from trusted Instagram/Meta CDN hostnames or bounded base64 raster images.
+ */
+export function isAllowedPosterImageUrl(rawUrl: string): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return false
+
+  if (trimmed.startsWith('data:')) {
+    if (trimmed.length > MAX_INLINE_DATA_IMAGE_CHARS) return false
+    return /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)
+  }
+
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:') return false
+    if (parsed.username || parsed.password) return false
+    const host = parsed.hostname.toLowerCase()
+    return ALLOWED_POSTER_IMAGE_HOSTS.some((pattern) => pattern.test(host))
+  } catch {
+    return false
+  }
+}
+
+const RESTRICTED_PROTOCOLS = [
+  'chrome://',
+  'chrome-extension://',
+  'edge://',
+  'extension://',
+  'about:',
+  'devtools://',
+  'view-source:',
+  'file://',
+  'moz-extension://',
+  'safari-extension://',
+]
+
+const RESTRICTED_STORE_HOSTS = [
+  { host: 'chromewebstore.google.com', pathPrefix: '/' },
+  { host: 'chrome.google.com', pathPrefix: '/webstore' },
+  { host: 'microsoftedge.microsoft.com', pathPrefix: '/addons' },
+]
+
+/**
+ * Check whether a browser tab URL is a restricted internal, local file, or extension store page
+ * that cannot be scraped by browser extensions. Returns a user-friendly Indonesian error message
+ * if restricted, or null if the URL is allowed.
+ */
+export function getRestrictedPageError(url?: string): string | null {
+  if (!url) return null
+  const lower = url.trim().toLowerCase()
+  if (!lower) return null
+
+  if (lower.startsWith('file://')) {
+    return 'Berkas lokal (file://) tidak dapat diekstrak. Silakan buka halaman lowongan kerja di portal atau situs karir publik.'
+  }
+
+  if (RESTRICTED_PROTOCOLS.some((proto) => lower.startsWith(proto))) {
+    return 'Halaman sistem internal peramban tidak dapat diekstrak. Silakan buka halaman lowongan kerja di portal atau situs karir publik.'
+  }
+
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return 'Halaman sistem internal peramban tidak dapat diekstrak. Silakan buka halaman lowongan kerja di portal atau situs karir publik.'
+    }
+    const host = parsed.hostname.toLowerCase()
+    const path = parsed.pathname.toLowerCase()
+    for (const store of RESTRICTED_STORE_HOSTS) {
+      if (host === store.host && path.startsWith(store.pathPrefix)) {
+        return 'Halaman toko ekstensi peramban tidak dapat diekstrak. Silakan buka halaman lowongan kerja di portal atau situs karir publik.'
+      }
+    }
+  } catch {
+    return 'URL halaman tidak valid untuk diekstrak. Silakan buka halaman lowongan kerja di portal atau situs karir publik.'
+  }
+
+  return null
 }
 
 /**

@@ -19,7 +19,8 @@ import {
   useAppSettings,
   useNavigation,
 } from '@/composables/useStorageState'
-import type { CVProfile, GoogleDriveFileItem } from '@/types/cv'
+import { CVParserService } from '@/services/cvParser'
+import type { GoogleDriveFileItem } from '@/types/cv'
 
 const { cvProfile, saveCVProfile, clearCVProfile } = useCVProfile()
 const { settings } = useAppSettings()
@@ -42,23 +43,10 @@ const driveSearchQuery = ref('')
 const selectedFileId = ref<string | null>(null)
 const statusNotice = ref<{ text: string; type: 'success' | 'info' | 'error' } | null>(null)
 
-// Manual form state
-const manualCandidateName = ref('Test User')
-const manualHeadline = ref('Senior Software Engineer (Frontend / Vue / TypeScript)')
-const manualRawText = ref(
-`Test User
-Senior Frontend Engineer (Vue 3, TypeScript, Tailwind CSS)
-test.user@example.com | Jakarta, Indonesia
-
-Pengalaman Kerja:
-- Senior Frontend Engineer di Tech Company (2022 - Sekarang)
-  Memimpin arsitektur web modern, ekstensi peramban Chrome, dan micro-frontends.
-- Frontend Developer di Software House (2020 - 2022)
-  Mengembangkan SPA Vue 3 dan integrasi REST APIs.
-
-Keahlian:
-Vue 3, TypeScript, Tailwind CSS, Vite, Vitest, Git, CI/CD, Docker.`
-)
+// Manual form state (starts clean with no dummy hardcoded data - BUG-03)
+const manualCandidateName = ref('')
+const manualHeadline = ref('')
+const manualRawText = ref('')
 
 const isGoogleConnected = computed(
   () => settings.value.googleAuthStatus === 'connected'
@@ -165,46 +153,33 @@ const handleSyncCurrentCV = async () => {
   }
 }
 
-// Save manual CV
+// Save manual CV using real CVParserService (never hardcoded dummy skills/experience - BUG-03)
 const handleSaveManualCV = async () => {
-  if (!manualRawText.value.trim()) return
-
-  const newProfile: CVProfile = {
-    id: `cv_${Date.now()}`,
-    fileName: `${manualCandidateName.value.replace(/\s+/g, '_')}_CV.txt`,
-    source: 'manual_paste',
-    parsedAt: new Date().toISOString(),
-    lastModified: new Date().toISOString(),
-    rawText: manualRawText.value,
-    headline: manualHeadline.value,
-    summary: `Profil profesional ${manualCandidateName.value} - ${manualHeadline.value}`,
-    skills: [
-      { category: 'Frontend & UI', items: ['Vue 3', 'TypeScript', 'Tailwind CSS', 'Vite'] },
-      { category: 'DevOps & Tooling', items: ['Git', 'CI/CD', 'Vitest'] },
-    ],
-    experiences: [
-      {
-        id: 'exp_manual_1',
-        role: manualHeadline.value.split('/')[0]?.trim() || 'Software Engineer',
-        company: 'Perusahaan Terakhir',
-        startDate: '2022',
-        endDate: 'Sekarang',
-        description: 'Pengalaman kerja profesional yang dimasukkan secara manual.',
-      },
-    ],
-    educations: [
-      {
-        id: 'edu_manual_1',
-        institution: 'Universitas Terkemuka',
-        degree: 'Sarjana Komputer',
-        graduationYear: '2020',
-      },
-    ],
+  const cleanedRawText = manualRawText.value.trim()
+  if (!cleanedRawText) {
+    setNotice('Mohon tempel atau masukkan isi teks CV Anda terlebih dahulu.', 'error')
+    return
   }
 
-  await saveCVProfile(newProfile)
+  const candidateName = manualCandidateName.value.trim()
+  const headlineInput = manualHeadline.value.trim()
+  const safeBaseName = (candidateName || 'Manual_CV')
+    .replace(/[^a-zA-Z0-9_\-\s]/g, '')
+    .trim()
+    .replace(/\s+/g, '_')
+
+  const parsedProfile = CVParserService.parseTextToProfile(cleanedRawText, {
+    fileName: `${safeBaseName || 'Manual'}_CV.txt`,
+    source: 'manual_paste',
+  })
+
+  if (headlineInput) {
+    parsedProfile.headline = headlineInput
+  }
+
+  await saveCVProfile(parsedProfile)
   showManualModal.value = false
-  setNotice('CV manual berhasil disimpan ke penyimpanan lokal ekstensi!', 'success')
+  setNotice('CV manual berhasil diproses dan disimpan ke penyimpanan lokal ekstensi!', 'success')
 }
 
 // Clear CV from storage
@@ -361,7 +336,7 @@ const formatFileSize = (bytes?: number | string) => {
         <button
           type="button"
           @click="handleOpenDrivePicker"
-          class="flex items-center justify-center space-x-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-750 transition-colors"
+          class="flex items-center justify-center space-x-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700 transition-colors"
           title="Pilih berkas CV lain dari Google Drive"
         >
           <span>Ganti CV</span>
@@ -408,7 +383,7 @@ const formatFileSize = (bytes?: number | string) => {
       <button
         type="button"
         @click="showManualModal = !showManualModal"
-        class="flex w-full items-center justify-center space-x-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-xs font-medium text-gray-700 shadow-sm hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-750 transition-colors"
+        class="flex w-full items-center justify-center space-x-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-xs font-medium text-gray-700 shadow-sm hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 transition-colors"
       >
         <PlusCircle class="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
         <span>{{ showManualModal ? 'Tutup Form Manual' : 'Input / Paste CV Manual' }}</span>
@@ -439,7 +414,7 @@ const formatFileSize = (bytes?: number | string) => {
         </div>
 
         <!-- Search Bar -->
-        <div class="p-3 border-b border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-850/50">
+        <div class="p-3 border-b border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-800/60">
           <div class="relative">
             <input
               v-model="driveSearchQuery"
@@ -505,7 +480,7 @@ const formatFileSize = (bytes?: number | string) => {
         </div>
 
         <!-- Modal Footer -->
-        <div class="border-t border-gray-100 p-2.5 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-850/50 flex justify-end">
+        <div class="border-t border-gray-100 p-2.5 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-800/60 flex justify-end">
           <button
             type="button"
             @click="showDrivePickerModal = false"
@@ -533,6 +508,7 @@ const formatFileSize = (bytes?: number | string) => {
         <input
           v-model="manualCandidateName"
           type="text"
+          placeholder="Contoh: Budi Santoso"
           class="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
         />
       </div>
@@ -544,6 +520,7 @@ const formatFileSize = (bytes?: number | string) => {
         <input
           v-model="manualHeadline"
           type="text"
+          placeholder="Contoh: Frontend Engineer (Vue / TypeScript)"
           class="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
         />
       </div>

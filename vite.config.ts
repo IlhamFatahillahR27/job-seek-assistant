@@ -18,11 +18,19 @@ function ensurePdfWorkerPlugin(): Plugin {
       const targetFile = path.join(targetDir, 'pdf.worker.mjs')
       const sourceFile = path.resolve(import.meta.dirname, 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs')
 
-      if (!fs.existsSync(targetFile) && fs.existsSync(sourceFile)) {
+      if (fs.existsSync(sourceFile)) {
         if (!fs.existsSync(targetDir)) {
           fs.mkdirSync(targetDir, { recursive: true })
         }
-        fs.copyFileSync(sourceFile, targetFile)
+        let needsCopy = !fs.existsSync(targetFile)
+        if (!needsCopy) {
+          const srcBuf = fs.readFileSync(sourceFile)
+          const dstBuf = fs.readFileSync(targetFile)
+          needsCopy = !srcBuf.equals(dstBuf)
+        }
+        if (needsCopy) {
+          fs.copyFileSync(sourceFile, targetFile)
+        }
       }
     },
   }

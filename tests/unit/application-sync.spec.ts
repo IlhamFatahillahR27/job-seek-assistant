@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import pkg from '../../package.json' with { type: 'json' }
 import { setupChromeMock } from '../mocks/chrome'
 import { storageService, STORAGE_KEYS } from '@/services/storage'
 import { DriveAppDataService } from '@/services/driveAppData'
@@ -158,7 +159,7 @@ describe('ApplicationSyncService & DriveAppDataService Unit Tests', () => {
       expect(record.status).toBe('applied')
       expect(record.method).toBe('portal_extension')
       expect(record.source).toBe('extension')
-      expect(record.extensionVersion).toBe('1.3.0')
+      expect(record.extensionVersion).toBe(pkg.version)
       expect(record.appliedDateLocal).toBe('2026-12-07')
       expect(record.timezone).toBe('Asia/Jakarta')
       expect(record.job.title).toBe('Senior Frontend Engineer')

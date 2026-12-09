@@ -2,6 +2,55 @@ import type { WorkplaceType } from '@/types/job'
 import { cleanJobText, sanitizePromptInjection, extractEmailsFromText, cleanDomElement } from '@/utils/sanitizer'
 
 /**
+ * Safely parse a URL and return its normalized lowercase hostname for HTTP/HTTPS URLs.
+ * Returns null for invalid or non-web URLs.
+ */
+export function parseWebUrl(url: string): URL | null {
+  if (!url) return null
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null
+    }
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Check whether a URL's hostname matches any of the provided anchored domain regexes.
+ */
+export function matchesHostname(url: string, domainPatterns: RegExp[]): boolean {
+  const parsed = parseWebUrl(url)
+  if (!parsed) return false
+  const host = parsed.hostname.toLowerCase()
+  return domainPatterns.some((pattern) => pattern.test(host))
+}
+
+/**
+ * Parse untrusted HTML into an inert DOMParser document (does not execute inline event handlers
+ * or trigger subresource network fetches), sanitize hidden/unsafe nodes, and return formatted text.
+ */
+export function parseHtmlToFormattedText(html: string): string {
+  if (!html) return ''
+
+  try {
+    if (typeof DOMParser !== 'undefined') {
+      const parser = new DOMParser()
+      const inertDoc = parser.parseFromString(html, 'text/html')
+      if (inertDoc?.body) {
+        return domToFormattedText(inertDoc.body)
+      }
+    }
+  } catch {
+    // Fall through to safe regex strip fallback
+  }
+
+  return cleanJobText(html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim())
+}
+
+/**
  * Safely find the first matching selector and return its trimmed text content
  */
 export function queryText(root: ParentNode, selectors: string[]): string {
@@ -143,20 +192,13 @@ export function processScrapedContent(params: {
 /**
  * Converts a DOM element to formatted plain text with preserved line breaks,
  * paragraph spacing, and bullet points for list items.
+ * Always clones and sanitizes hidden/prompt-injection elements before reading text.
  */
 export function domToFormattedText(element: Element): string {
   if (!element) return ''
 
-  // 1. If in a real browser where innerText is available on an attached element,
-  // innerText naturally reflects CSS layout, line breaks, and block elements.
-  if (typeof (element as any).innerText === 'string' && (element as any).isConnected) {
-    const raw = (element as any).innerText.trim()
-    if (raw.includes('\n')) {
-      return cleanJobText(raw)
-    }
-  }
-
-  // 2. Structural DOM conversion preserving block elements & list bullets:
+  // Always clone & sanitize hidden/script/form elements first so concealed prompt-injection text
+  // (e.g., opacity:0, font-size:0, color:transparent, left:-9999px) is removed before extraction.
   const cloned = element.cloneNode(true) as Element
   cleanDomElement(cloned)
 

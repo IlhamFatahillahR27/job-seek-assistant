@@ -39,11 +39,15 @@ Job Seek Assistant is an enterprise-grade Manifest V3 browser extension built wi
   - **Save to Drafts**: Creates official drafts in the user's Gmail mailbox (`users.me.drafts.create`).
   - **Direct Send**: Sends application emails directly via the Gmail API (`users.me.messages.send`) with a confirmation modal.
   - Encapsulated RFC 2822 base64url MIME payload generation with optional inclusion of the candidate's original PDF CV from Google Drive as an attachment.
-- **🛡️ Error Resilience, Session Recovery & Anti-Stuck Safeguards**:
-  - Automatic detection of expired Google OAuth sessions with seamless redirection to the welcome view and informative alert banners.
-  - Proactive client-side Client ID format validation (preventing accidental entry of Gemini API Keys `AIza...`).
-  - Anti-freeze safeguards featuring an interactive *Cancel* button and a 45-second safety timeout.
-  - Offline network detection with automated UI alert banners.
+- **📊 Job Application Tracking & Web Dashboard Sync (`v1.3.0+`)**:
+  - One-click *"Tandai Applied"* from both Analysis and Email tabs (with optional auto-logging on direct Gmail dispatch).
+  - Duplicate application detection badges powered by deterministic URL/job `dedupeKey` normalization.
+  - Local-first offline queue with automatic reconnection sync to the user's private Google Drive `appDataFolder` for the Job Seek Assistant Web Dashboard (zero external database).
+- **🛡️ Error Resilience, Security Hardening & Session Recovery (`v1.3.1`)**:
+  - Scoped `content_scripts` restricted to supported job portals plus per-origin on-demand `optional_host_permissions` for custom career sites.
+  - Ephemeral `chrome.storage.session` storage for short-lived Google OAuth tokens, `x-goog-api-key` header transmission, CSPRNG OAuth `state` enforcement, and SSRF-protected poster image fetching.
+  - Offline-safe session preservation (no auto-logout while offline) with automated UI alert banners and offline queue syncing.
+  - Proactive client-side Client ID format validation, 45-second timeout, and interactive *Cancel* button.
   - **Comprehensive Demo Mode Simulation** complete with persistent status indicators across navigation tabs and a quick *"End Demo"* action.
 
 ---
@@ -103,7 +107,7 @@ npm install
   ```bash
   npm run build
   ```
-  *The compiled extension will be output to the `dist/` directory, and a packaged release zip will be generated in `release/crx-job-seek-assistant-1.2.0.zip`.*
+  *The compiled extension will be output to the `dist/` directory, and a packaged release zip will be generated in `release/crx-job-seek-assistant-1.3.1.zip`.*
 
 ### 3. Load Extension into Google Chrome
 1. Open Google Chrome and navigate to `chrome://extensions/`.
@@ -154,7 +158,7 @@ npm install
 | Command | Description |
 | :--- | :--- |
 | `npm run dev` | Starts the Vite development server with `@crxjs/vite-plugin` integration. |
-| `npm run test` | Executes the complete automated test suite using **Vitest** (19 test suites, 137 tests). |
+| `npm run test` | Executes the complete automated test suite using **Vitest** (21 test suites, 179 tests). |
 | `npm run test:watch` | Runs Vitest in interactive watch mode. |
 | `npm run build` | Performs TypeScript typechecking (`vue-tsc -b`), bundles the extension to `dist/`, and creates the release zip archive in `release/`. |
 
@@ -162,7 +166,10 @@ npm install
 
 ## 🧪 Automated Test Suite
 
-The project includes 19 comprehensive test suites covering 137 unit tests (100% passing):
+The project includes 21 comprehensive test suites covering 179 unit tests (100% passing):
+- `tests/unit/audit-fixes.spec.ts`: End-to-end verification of v1.3.1 security hardening (`SEC-01`–`SEC-10`), bug fixes (`BUG-01`–`BUG-08`), and restricted-page guards.
+- `tests/unit/application-sync.spec.ts`: Local-first application tracking, `dedupeKey` normalization, Last-Write-Wins merge, offline sync queue, and `drive.appdata` re-consent handling.
+- `tests/unit/security-and-bugs.spec.ts`: MIME CRLF/filename injection guards, sanitizer prompt-boundary isolation, CV parser word boundaries, and JSON fence recovery.
 - `tests/unit/job-scrapers.spec.ts`: DOM parsing for LinkedIn, Glints, Jobstreet/SEEK, Indeed, and Instagram post scrapers.
 - `tests/unit/cv-parser.spec.ts`: PDF & Google Docs text extraction, PDF.js worker integration, and sanitized fallback validation.
 - `tests/unit/reference-cv.spec.ts`: Real-world CV reference document extraction validating structured profile attributes.
@@ -194,7 +201,7 @@ Documentation for publishing the extension to official browser web stores:
 - **Pre-Publishing Verification Guide**: [`docs/testing/manual-verification-guide.md`](docs/testing/manual-verification-guide.md) (Go / No-Go evaluation criteria).
 - **Store Publishing Guide**: [`docs/deployment/store-publishing-guide.md`](docs/deployment/store-publishing-guide.md) (Submission steps, asset checklists, and permission justifications).
 - **Public Privacy Policy**: [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md) (Required compliance document for Google & Microsoft store reviews).
-- **Packaged ZIP Release**: Ready for direct upload from `release/crx-job-seek-assistant-1.2.0.zip` (automatically created by `npm run build`).
+- **Packaged ZIP Release**: Ready for direct upload from `release/crx-job-seek-assistant-1.3.1.zip` (automatically created by `npm run build`).
 - **Developer Registration Fees**:
   - **Microsoft Edge Add-ons**: **FREE ($0 / Free)**.
   - **Chrome Web Store**: **$5 USD** (one-time registration fee via Google Payments).
@@ -203,10 +210,10 @@ Documentation for publishing the extension to official browser web stores:
 
 ## 🔒 Security & Privacy Architecture
 
-1. **Local Storage First**: All candidate profiles, analysis records, and email drafts remain locally stored in the user's browser via `chrome.storage.local`. No data is transferred to any third-party servers other than official Google APIs.
-2. **Context Isolation**: AI prompts utilize strict XML delimiter tags to isolate user CV content and job descriptions from system-level instructions.
-3. **Anti-Prompt Injection Defense**: All web page content is sanitized to neutralize hidden instructions, jailbreak attempts, and malicious override payloads.
-4. **Minimal OAuth Scopes**: OAuth permissions are restricted to read-only access for chosen Drive files (`drive.readonly`) and application email dispatch (`gmail.compose`, `gmail.send`).
+1. **Local & Ephemeral Session Storage**: Candidate profiles, analysis records, and offline tracking queues remain stored locally in `chrome.storage.local`, while short-lived Google OAuth access tokens are held strictly in ephemeral `chrome.storage.session` (cleared on browser exit). No data is sent to any third-party server outside official Google APIs.
+2. **Context Isolation & Inert Parsing**: AI prompts utilize strict XML delimiter tags (with escaped closing tags), API keys are passed via `x-goog-api-key` headers, and scraped HTML is parsed through inert `DOMParser` instances.
+3. **Anti-Prompt Injection & SSRF Defense**: Hidden DOM nodes (`opacity:0`, `font-size:0`, etc.) and indirect prompt injection payloads are stripped before AI analysis; poster image fetches are restricted to allowlisted HTTPS Instagram/Meta CDN hosts without credentials.
+4. **Least-Privilege Permissions & Minimal OAuth Scopes**: Static `content_scripts` are scoped strictly to supported job portals (with per-site on-demand `optional_host_permissions` for custom career sites), and OAuth scopes are limited to `drive.readonly`, `drive.appdata`, `userinfo.*`, and `gmail.compose`.
 
 ---
 

@@ -1,12 +1,12 @@
 import type { JobScraper, ScrapeResult } from './types'
-import { queryText, processScrapedContent, domToFormattedText } from './utils'
+import { queryText, processScrapedContent, domToFormattedText, matchesHostname } from './utils'
 
 export class GlintsScraper implements JobScraper {
   readonly platform = 'glints' as const
   readonly name = 'Glints'
 
   matches(url: string): boolean {
-    return /glints\.com/i.test(url)
+    return matchesHostname(url, [/(^|\.)glints\.com$/i])
   }
 
   extract(doc: Document, url: string): ScrapeResult | null {

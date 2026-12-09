@@ -207,7 +207,7 @@ const handleProceedToEmail = () => {
         <div
           v-for="(gap, idx) in analysis.missingSkills"
           :key="idx"
-          class="rounded-lg border border-gray-200 bg-gray-50/70 p-2 text-xs dark:border-gray-700/80 dark:bg-gray-750"
+          class="rounded-lg border border-gray-200 bg-gray-50/70 p-2 text-xs dark:border-gray-700/80 dark:bg-gray-900/60"
         >
           <div class="flex items-center justify-between">
             <span class="font-medium text-gray-900 dark:text-gray-100">
